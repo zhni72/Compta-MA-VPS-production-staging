@@ -1,0 +1,63 @@
+{
+  "_comment": "Oracle statique LAC-DEMO-02. Valeurs explicites imposees, independantes du seed (aucune valeur calculee par app/db/demo_seed.py). Tous les montants en MAD.",
+  "societe": "SOCIETE RECETTE MAROC SARL AU",
+  "exercices": [2025, 2026],
+  "oracle_2025": {
+    "total_debit": "1544580.00",
+    "total_credit": "1544580.00",
+    "resultat_net": "75900.00",
+    "total_actif": "363520.00",
+    "total_passif_avec_resultat": "363520.00",
+    "stock_final_3111": "20000.00",
+    "ca_ht": "360000.00",
+    "is_6701": "16100.00",
+    "paie_61711": "144000.00",
+    "resultat_avant_is": "92000.00",
+    "taux_is_moteur": "17.5 % (bareme 2025 jusqu'a 300 000 DH)"
+  },
+  "oracle_2026": {
+    "total_debit": "2129380.00",
+    "total_credit": "2129380.00",
+    "resultat_net": "79840.00",
+    "total_actif": "441580.00",
+    "total_passif_avec_resultat": "441580.00",
+    "stock_final_3111": "25000.00",
+    "ca_ht": "432000.00",
+    "is_6701": "19960.00",
+    "paie_61711": "172800.00",
+    "resultat_avant_is": "99800.00",
+    "banque_5141": "230500.00",
+    "_note_banque": "Solde demontre du scenario : 228200 (avant correction IS) + 2300 (paiement IS reduit). Cf+Banque=320700 impose par les postes (90000+25000+32880). La valeur 321780 du correctif impliquerait Cf2=-1080 : arithmetiquement incompatible avec Actif 468580."
+  },
+  "immobilisations": {
+    "IMM-001": {"valeur_origine": "60000.00", "service": "2025-01-10", "duree_ans": 5, "dotation_2025": "12000.00", "dotation_2026": "12000.00"},
+    "IMM-002": {"valeur_origine": "30000.00", "acquisition": "2026-07-01", "service": "2026-07-01", "duree_ans": 5, "taux_lineaire": "20", "dotation_2026_prorata": "3000.00", "vnc_fin_2026": "27000.00"}
+  },
+  "amortissements_cumul_2834_2026": "27000.00",
+  "tva": {
+    "collectee_2025": "72000.00",
+    "deductible_charges_2025": "24000.00",
+    "deductible_immos_2025": "12000.00",
+    "net_theorique_2025": "36000.00",
+    "collectee_2026": "86400.00",
+    "detaill_collectee_2026": "ventes credit 282000 x 20% = 56400 + comptant 150000 x 20% = 30000",
+    "deductible_charges_2026": "26880.00",
+    "detaill_deductible_charges_2026": "achats 108000 x 20% = 21600 + loyers 26400 x 20% = 5280",
+    "deductible_immos_2026": "6000.00",
+    "total_recuperable_2026": "32880.00",
+    "ecart_2026": "53520.00"
+  },
+  "paie_gl": {
+    "cout_mensuel_2025": "12000.00",
+    "cout_mensuel_2026": "14400.00",
+    "dette_4441_2025": "12000.00",
+    "dette_4441_2026": "14400.00"
+  },
+  "utilisateurs_demo": [
+    {"email": "demo.admin1@lacompta.ma", "roles": ["ADMIN"], "password_var": "DEMO_ADMIN1_PASSWORD"},
+    {"email": "demo.admin2@lacompta.ma", "roles": ["ADMIN"], "password_var": "DEMO_ADMIN2_PASSWORD"},
+    {"email": "demo.comptable1@lacompta.ma", "roles": ["COMPTABLE"], "password_var": "DEMO_COMPTABLE1_PASSWORD"},
+    {"email": "demo.comptable2@lacompta.ma", "roles": ["COMPTABLE"], "password_var": "DEMO_COMPTABLE2_PASSWORD"},
+    {"email": "demo.lecture@lacompta.ma", "roles": ["LECTEUR"], "password_var": "DEMO_LECTURE_PASSWORD"}
+  ]
+}
