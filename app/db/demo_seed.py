@@ -617,7 +617,8 @@ def _inventaire_annuel(
 
 
 # ---------------------------------------------------------------------------
-# Exercice 2026 : CA 432 000, RN 79 840, bilan net 441 580, total 2 129 380
+# Exercice 2026 : CA 432 000, RN 79 840, bilan net 441 580, total 2 205 280
+# (2 129 380 + 75 900 du virement CGNC 1191 vers 1181, R02).
 # ---------------------------------------------------------------------------
 
 def _seed_exercice_2026(db, refs, user_id) -> dict:
@@ -626,6 +627,18 @@ def _seed_exercice_2026(db, refs, user_id) -> dict:
     clients = refs["tiers"]["clients"]
     fournisseurs = refs["tiers"]["fournisseurs"]
     stats: dict = {"factures": 0, "reglements": 0}
+
+    # Virement CGNC du resultat 2025 non affecte (R02) : l'assemblee n'ayant
+    # pris aucune decision d'affectation, le solde 1191 reporte par les
+    # a-nouveaux est vire au 1181 ("en instance d'affectation"), par le
+    # service metier (OD equilibree, tracee, 02/01/2026). Ni distribution, ni
+    # reserve, ni report a nouveau impose : les totaux sont inchanges.
+    virement = closing_service.virer_resultat_non_affecte(
+        db, company, 2026, user_id=user_id
+    )
+    stats["virement_1181"] = {
+        k: str(v) for k, v in virement.items() if k != "entry_id"
+    }
 
     # IMM-002 : 30 000 + TVA 6 000 / fournisseur 36 000, service 01/07/2026.
     immo2 = assets_service.creer_immobilisation(

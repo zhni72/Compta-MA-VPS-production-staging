@@ -88,7 +88,8 @@ def test_flux_facture_puis_etats(client, auth_headers, db, ctx):
     declaration = client.get(API + "/vat/return?year=2026&quarter=3", headers=auth_headers)
     assert declaration.status_code == 200
     assert float(declaration.json()["tva_collectee"]) == 200.0
-    assert declaration.json()["echeance"] == "2026-10-20"
+    # R01 : T3 2026 -> teledeclaration avant fin octobre 2026 (art. 111).
+    assert declaration.json()["echeance"] == "2026-10-31"
 
     # 5. Reglement total
     reglement = client.post(

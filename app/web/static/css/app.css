@@ -234,6 +234,23 @@ a:hover { text-decoration: underline; }
 .badge-orange { background: var(--orange-bg); color: var(--orange); }
 .badge-red { background: var(--red-bg); color: var(--red); }
 
+/* Bandeau permanent DEMO / FORMATION (LAC-DEMO-04) : affiche uniquement quand
+   l'environnement est DEMO (jamais en production). */
+.demo-banner {
+  background: #7a4400;
+  color: #fff;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  padding: 7px 12px;
+}
+.login-card .demo-banner {
+  border-radius: var(--radius);
+  margin: 10px 0 0;
+  font-size: 12.5px;
+}
+
 /* Boutons */
 .btn {
   display: inline-flex;

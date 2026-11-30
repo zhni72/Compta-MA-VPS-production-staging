@@ -25,14 +25,14 @@
     <div class="hint">Classe 6 &middot; exercice {{ year }}</div>
   </div>
   <div class="kpi">
-    <div class="label">TVA {{ tva_periode }}</div>
+    <div class="label">TVA {{ tva_periode }} (régime {{ tva_regime }})</div>
     <div class="value">{{ tva_a_payer | money }}</div>
     <div class="hint">Collectée {{ tva_collectee | money }} &middot; déductible {{ tva_deductible | money }}</div>
   </div>
   <div class="kpi">
     <div class="label">Trésorerie (banque + caisse)</div>
     <div class="value">{{ tresorerie | money }}</div>
-    <div class="hint">Comptes 5141 et 5161</div>
+    <div class="hint">Comptes 511, 514 et 516</div>
   </div>
 </div>
 
@@ -45,12 +45,12 @@
   <div class="kpi">
     <div class="label">Dettes fournisseurs</div>
     <div class="value">{{ dettes_fournisseurs | money }}</div>
-    <div class="hint">Solde créditeur du compte 4411</div>
+    <div class="hint">Solde créditeur du compte 441</div>
   </div>
-  <div class="kpi">
-    <div class="label">Prochaine échéance TVA</div>
+  <div class="kpi {{ 'negative' if echeance_tva_en_retard else '' }}">
+    <div class="label">Prochaine échéance TVA ({{ echeance_tva_periode }})</div>
     <div class="value" style="font-size:17px">{{ echeance_tva | date_fr }}</div>
-    <div class="hint">Dépôt et paiement le 20 (SIMPL-TVA)</div>
+    <div class="hint">Télédéclaration et télépaiement avant fin du mois suivant (SIMPL-TVA, CGI art. 110/111){{ ' — période non déclarée' if echeance_tva_en_retard else '' }}</div>
   </div>
 </div>
 

@@ -37,6 +37,7 @@ from app.core.rates_ma import (
     IS_RATES_BY_YEAR,
     SOURCES_REFERENTIELS,
 )
+from app.services.vat import SOURCES_ECHEANCES_TVA
 from app.db.session import get_db
 from app.models import Company, Entry, EntryLine, Invoice, Journal, StockMovement, User
 from app.models.e_invoice import (
@@ -144,6 +145,9 @@ def page_esg(
     exercice = _exercice(company, db, year)
     debut, fin = year_bounds(exercice)
     esg = etats_synthese.etat_soldes_gestion(db, company.id, debut, fin)
+    caf = etats_synthese.capacite_autofinancement(
+        db, company.id, debut, fin, esg=esg
+    )
     return _page(
         request,
         user=user,
@@ -159,6 +163,8 @@ def page_esg(
                 "valeur": _montant(esg["resultat_net"]),
                 "niveau": "positive" if esg["resultat_net"] >= 0 else "negative",
             },
+            {"label": "CAF", "valeur": _montant(caf["caf"])},
+            {"label": "Autofinancement", "valeur": _montant(caf["autofinancement"])},
             {
                 "label": "Coherence CPC",
                 "valeur": "coherent" if esg["coherent_avec_cpc"] else "ecart a expliquer",
@@ -170,6 +176,24 @@ def page_esg(
                 "titre": "Soldes de gestion",
                 "colonnes": ["Solde", "Montant (DH)"],
                 "lignes": [[libelle, _montant(valeur)] for libelle, valeur in esg["soldes"]],
+                "alignement": "right",
+            },
+            {
+                "titre": "Capacite d'autofinancement (CGNC, methode additive)",
+                "colonnes": ["Retraitement", "Montant (DH)"],
+                "lignes": [
+                    [libelle, _montant(valeur)]
+                    for libelle, valeur in caf["retraitements"]
+                ]
+                + [
+                    ["Capacite d'autofinancement (CAF)", _montant(caf["caf"])],
+                    ["Distributions de l'exercice (4465)", _montant(caf["distributions"])],
+                ]
+                + [
+                    [libelle, _montant(valeur)]
+                    for libelle, valeur in caf["memoire_exclusions"]
+                ],
+                "total": ["Autofinancement", _montant(caf["autofinancement"])],
                 "alignement": "right",
             },
             {
@@ -185,6 +209,7 @@ def page_esg(
         notes=[
             "Ecran de consultation : aucune ecriture n'est generee ici.",
             "Les etats officiels (PDF) restent disponibles depuis Etats de synthese.",
+            caf["mention_distributions"],
         ],
     )
 
@@ -219,7 +244,37 @@ def page_etic(
                 "alignement": "right",
             }
         )
+        mouvements = note.get("mouvements")
+        if mouvements:
+            colonnes_mouv = list(mouvements.get("colonnes", []))
+            tableaux.append(
+                {
+                    "titre": (
+                        f"Note {note.get('numero', '')} — "
+                        f"{mouvements.get('titre', '')}".strip()
+                    ),
+                    "colonnes": colonnes_mouv,
+                    "lignes": [
+                        [_cellule(cellule) for cellule in ligne]
+                        for ligne in mouvements.get("lignes", [])
+                    ],
+                    "total": _ligne_total(colonnes_mouv, mouvements.get("total")),
+                    "alignement": "right",
+                }
+            )
     indisponibles = list(etic.get("indisponibles", []))
+    disponibles = list(etic.get("disponibles", []))
+    if disponibles:
+        tableaux.append(
+            {
+                "titre": "Informations complementaires disponibles",
+                "colonnes": ["Information", "Source / detail"],
+                "lignes": [[info, origine] for info, origine in disponibles],
+            }
+        )
+    notes_bas = [f"{info} — {origine}" for info, origine in indisponibles] or [
+        "Toutes les informations requises par l'ETIC sont disponibles dans le dossier."
+    ]
     return _page(
         request,
         user=user,
@@ -228,7 +283,7 @@ def page_etic(
         active="etic",
         sous_titre="Notes annexes : informations calculables et donnees non disponibles",
         kpis=[
-            {"label": "Notes produites", "valeur": str(len(tableaux))},
+            {"label": "Notes produites", "valeur": str(len(etic.get('notes', [])))},
             {
                 "label": "Informations indisponibles",
                 "valeur": str(len(indisponibles)),
@@ -236,8 +291,113 @@ def page_etic(
             },
         ],
         tableaux=tableaux,
-        notes=indisponibles
-        or ["Toutes les informations requises par l'ETIC sont disponibles dans le dossier."],
+        notes=notes_bas,
+    )
+
+
+@router.get("/etats/financement", response_class=HTMLResponse)
+def page_financement(
+    request: Request,
+    year: int | None = Query(default=None),
+    user: User = Depends(get_web_user),
+    company: Company | None = Depends(get_web_company),
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """Tableau de financement CGNC : masses N / N-1, emplois, ressources."""
+    redirection = _societe(company)
+    if redirection is not None:
+        return redirection
+    exercice = _exercice(company, db, year)
+    financement = etats_synthese.tableau_financement(db, company.id, exercice)
+    masses_n = financement["masses_n"]
+    masses_n_1 = financement["masses_n_1"]
+
+    def ligne_masse(rubrique: str, libelle: str) -> list[str]:
+        return [
+            libelle,
+            _montant(masses_n[rubrique]),
+            _montant(masses_n_1[rubrique]),
+            _montant(masses_n[rubrique] - masses_n_1[rubrique]),
+        ]
+
+    return _page(
+        request,
+        user=user,
+        company=company,
+        titre=f"Tableau de financement (CGNC) — exercice {exercice}",
+        active="financement",
+        sous_titre="Emplois / ressources — modele normal (ni flux de tresorerie, ni previsionnel)",
+        kpis=[
+            {
+                "label": "Variation du FRF",
+                "valeur": _montant(financement["delta_fonds_roulement"]),
+            },
+            {"label": "Variation du BFG", "valeur": _montant(financement["delta_bfr"])},
+            {
+                "label": "Variation de tresorerie",
+                "valeur": _montant(financement["delta_tresorerie"]),
+            },
+            {
+                "label": "Controle TN = FRF - BFG",
+                "valeur": "coherent" if financement["coherent"] else "ecart a expliquer",
+                "niveau": "positive" if financement["coherent"] else "negative",
+            },
+        ],
+        tableaux=[
+            {
+                "titre": "Synthese des masses du bilan",
+                "colonnes": ["Masse", f"N ({exercice})", "N-1", "Variation"],
+                "lignes": [
+                    ligne_masse("financement_permanent", "Financement permanent"),
+                    ligne_masse("actif_immobilise", "Actif immobilise"),
+                    ligne_masse("fonds_roulement", "Fonds de roulement fonctionnel (FRF)"),
+                    ligne_masse("actif_circulant", "Actif circulant hors tresorerie"),
+                    ligne_masse("passif_circulant", "Passif circulant hors tresorerie"),
+                    ligne_masse(
+                        "besoin_en_fonds_de_roulement",
+                        "Besoin de financement global (BFG)",
+                    ),
+                    ligne_masse("tresorerie_nette", "Tresorerie nette (FRF - BFG)"),
+                ],
+                "alignement": "right",
+            },
+            {
+                "titre": "Ressources stables de l'exercice",
+                "colonnes": ["Ressource", "Montant (DH)"],
+                "lignes": [
+                    [libelle, _montant(valeur)]
+                    for libelle, valeur in financement["lignes_ressources"]
+                ],
+                "total": ["Total des ressources", _montant(financement["total_ressources"])],
+                "alignement": "right",
+            },
+            {
+                "titre": "Emplois stables de l'exercice",
+                "colonnes": ["Emploi", "Montant (DH)"],
+                "lignes": [
+                    [libelle, _montant(valeur)]
+                    for libelle, valeur in financement["lignes_emplois"]
+                ],
+                "total": ["Total des emplois", _montant(financement["total_emplois"])],
+                "alignement": "right",
+            },
+            {
+                "titre": "Variations et controles",
+                "colonnes": ["Controle", "Montant (DH)"],
+                "lignes": [
+                    ["Variation du FRF (masses)", _montant(financement["delta_fonds_roulement"])],
+                    ["Variation du FRF (flux)", _montant(financement["variation_fr_flux"])],
+                    ["Ecart masses / flux", _montant(financement["ecart_fr_masses_flux"])],
+                    ["Variation du BFG", _montant(financement["delta_bfr"])],
+                    ["Variation de tresorerie", _montant(financement["delta_tresorerie"])],
+                ],
+                "alignement": "right",
+            },
+        ],
+        notes=[
+            financement["mention"],
+            "Ecran de consultation : aucune ecriture n'est generee ici.",
+        ],
     )
 
 
@@ -594,6 +754,11 @@ def page_referentiels(
                     source.get("statut", ""),
                 ]
             )
+    lignes_echeances_tva = [
+        [str(annee), entree["element"], entree["valeur"], entree["source"], entree["statut"]]
+        for annee, entrees in sorted(SOURCES_ECHEANCES_TVA.items())
+        for entree in entrees
+    ]
     return _page(
         request,
         user=user,
@@ -620,6 +785,11 @@ def page_referentiels(
                 "titre": "Sources des referentiels (aucun taux sans source)",
                 "colonnes": ["Exercice", "Parametre", "Valeur", "Base", "Source", "Statut"],
                 "lignes": sources,
+            },
+            {
+                "titre": "Echeances TVA par exercice (CGI art. 110/111/155)",
+                "colonnes": ["Exercice", "Element", "Regle", "Source", "Statut"],
+                "lignes": lignes_echeances_tva,
             },
         ],
         notes=[

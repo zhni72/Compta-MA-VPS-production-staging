@@ -12,6 +12,9 @@
     <header>
       <h1>{{ app_name }}</h1>
       <p>Comptabilité marocaine (CGNC) &middot; Facturation &middot; TVA &middot; Paie</p>
+      {% if is_demo %}
+      <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
+      {% endif %}
     </header>
     <div class="body">
       {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
@@ -31,8 +34,7 @@
       </form>
     </div>
     <footer>
-      Aucun compte ? L'amorçage crée un administrateur :
-      <code>python -m app.db.seed</code>
+      Comptabilité marocaine (CGNC) — contactez votre administrateur pour obtenir un accès.
     </footer>
   </div>
 </div>

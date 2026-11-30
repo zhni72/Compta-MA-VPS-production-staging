@@ -174,6 +174,31 @@ def require_role(user: User, *codes: str) -> None:
     raise NotAuthorized()
 
 
+# Roles autorises a ecrire via l'interface web : toute route d'ecriture exige
+# au moins l'un d'eux (LAC-DEMO-04, isolation et securite). Le role de lecture
+# seule (LECTEUR) est ainsi refuse sur les operations d'ecriture, y compris
+# via les routes directes ; les routes sensibles conservent leurs gardes plus
+# strictes (ADMIN / EXPERT_COMPTABLE). Controle serveur, fail-closed.
+WEB_WRITE_ROLES = ("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE", "CAISSIER", "COMMERCIAL")
+
+
+def ensure_can_write(user: User) -> None:
+    """Refuse l'ecriture aux roles de lecture seule (serveur, fail-closed)."""
+    require_role(user, *WEB_WRITE_ROLES)
+
+
+def exiger_ecriture(user: User = Depends(get_web_user)) -> None:
+    """Garde d'ecriture (dependance FastAPI) : refuse les lecteurs seuls.
+
+    A declarer dans la signature de chaque route d'ecriture de l'interface
+    (`_: None = Depends(exiger_ecriture)`, en fin de signature) : les
+    dependances FastAPI sont resolues avant la validation du corps, donc le
+    refus 403 precede tout traitement — et le resultat de `get_web_user` est
+    mis en cache par requete, sans acces base double.
+    """
+    ensure_can_write(user)
+
+
 def render(
     request: Request,
     template: str,
@@ -192,6 +217,7 @@ def render(
         template,
         {
             "app_name": settings.app_name,
+            "is_demo": settings.is_demo,
             "devise": settings.currency,
             "user": user,
             "company": company,

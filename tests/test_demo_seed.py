@@ -7,6 +7,7 @@ temporaire). L'oracle attendu est lu dans le fixture statique
 
 from __future__ import annotations
 
+import os
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +44,51 @@ def demo(db: Session, mots_de_passe: dict[str, str]) -> dict:
     result = demo_seed.seed_demo(db, mots_de_passe, verify=True)
     result["mots_de_passe"] = mots_de_passe
     return result
+
+
+def _moteurs_reset(db: Session) -> tuple[Session, object, bool]:
+    """Session et moteur d'execution du reset DEMO (+ indicateur d'isolement).
+
+    Sous PostgreSQL, le role `compta_ma_test_runner` n'a volontairement
+    aucun droit DDL (PG5B : moindre privilege) : le reset destructif
+    (drop_all / create_all) ne peut pas s'executer sur le bind partage.
+    Il s'execute alors sur une base SQLite dediee (drop / create / seed
+    reels, memes assertions — meme pattern que
+    `test_acces_simultane_meme_dossier`), et la validite du DDL Postgres
+    est controlee par compilation (`_ddl_postgres_valide`, sans execution,
+    sans privilege). Sur SQLite (defaut), le bind courant est conserve :
+    comportement inchange.
+    """
+    if not os.environ.get("TEST_DATABASE_URL"):
+        return db, db.get_bind(), False
+    memoire = create_engine("sqlite://")
+    Base.metadata.create_all(memoire)
+    session = sessionmaker(bind=memoire, autoflush=False, expire_on_commit=False)()
+    return session, memoire, True
+
+
+def _ddl_postgres_valide() -> None:
+    """Compile chaque DROP / CREATE TABLE du modele pour le dialecte Postgres.
+
+    Sans execution ni privilege : garantit que `reset_demo_database` reste
+    applicable a PostgreSQL (base DEMO reelle), meme quand le reset destructif
+    s'execute sur SQLite dedie faute de droits DDL du role de test.
+    """
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable, DropTable
+
+    dialecte = postgresql.dialect()
+    for table in Base.metadata.sorted_tables:
+        str(DropTable(table).compile(dialect=dialecte))
+        str(CreateTable(table).compile(dialect=dialecte))
+
+
+def _liberer_reset(session: Session, moteur: object, isole: bool) -> None:
+    """Ferme les ressources du reset isole (sans effet sur le bind partage)."""
+    if not isole:
+        return
+    session.close()
+    moteur.dispose()  # type: ignore[union-attr]
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +151,13 @@ class TestGardeFou:
     def test_reset_autorise_avec_marqueurs(self, db: Session, monkeypatch):
         for var, valeur in MARQUEURS_OK.items():
             monkeypatch.setenv(var, valeur)
-        demo_seed.reset_demo_database(db.get_bind())
+        session, moteur, isole = _moteurs_reset(db)
+        try:
+            demo_seed.reset_demo_database(moteur)
+            if isole:
+                _ddl_postgres_valide()
+        finally:
+            _liberer_reset(session, moteur, isole)
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +173,10 @@ class TestDatasetDemo:
         # Valeurs attendues lues du fixture statique (jamais du module seed).
         assert ORACLE["oracle_2025"]["total_debit"] == "1544580.00"
         assert ORACLE["oracle_2025"]["resultat_net"] == "75900.00"
-        assert ORACLE["oracle_2026"]["total_debit"] == "2129380.00"
+        # R02 (correction reglementaire justifiee CGNC 118/119) : 2129380.00 +
+        # 75900.00 (OD VIR-2026-1181, D1191/C1181) = 2205280.00. Seuls les
+        # totaux debit/credit evoluent ; resultat, bilan et banque inchanges.
+        assert ORACLE["oracle_2026"]["total_debit"] == "2205280.00"
         assert ORACLE["oracle_2026"]["resultat_net"] == "79840.00"
         assert ORACLE["immobilisations"]["IMM-002"]["dotation_2026_prorata"] == "3000.00"
         assert ORACLE["amortissements_cumul_2834_2026"] == "27000.00"
@@ -248,10 +303,16 @@ class TestDatasetDemo:
     def test_reset_idempotent(self, db: Session, mots_de_passe, monkeypatch):
         for var, valeur in MARQUEURS_OK.items():
             monkeypatch.setenv(var, valeur)
-        first = demo_seed.seed_demo(db, mots_de_passe, verify=True)
-        demo_seed.reset_demo_database(db.get_bind())
-        second = demo_seed.seed_demo(db, mots_de_passe, verify=True)
-        assert first["oracle"]["controles"] == second["oracle"]["controles"]
+        session, moteur, isole = _moteurs_reset(db)
+        try:
+            first = demo_seed.seed_demo(session, mots_de_passe, verify=True)
+            demo_seed.reset_demo_database(moteur)
+            second = demo_seed.seed_demo(session, mots_de_passe, verify=True)
+            assert first["oracle"]["controles"] == second["oracle"]["controles"]
+            if isole:
+                _ddl_postgres_valide()
+        finally:
+            _liberer_reset(session, moteur, isole)
 
     def test_exercices_distincts_et_statuts(self, demo, db: Session):
         rows = db.execute(

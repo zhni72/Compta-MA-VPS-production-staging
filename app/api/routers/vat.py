@@ -62,9 +62,15 @@ def regime(
     return {
         "ca_annuel": ca_annuel,
         "regime": suggested,
-        "echeance": "le 20 du mois suivant (regime mensuel)"
-        if suggested == "mensuel"
-        else "le 20 du mois suivant le trimestre",
+        # R01 : echeance de teledeclaration (CGI art. 110/111), centralisee
+        # dans `services.vat` (le "20" ne vaut que pour le mode classique).
+        "echeance": (
+            "avant l'expiration du mois suivant le mois declare "
+            "(teledeclaration, CGI art. 110)"
+            if suggested == "mensuel"
+            else "avant l'expiration du premier mois suivant le trimestre "
+            "(teledeclaration, CGI art. 111)"
+        ),
         "seuil_mensuel": 1000000,
     }
 

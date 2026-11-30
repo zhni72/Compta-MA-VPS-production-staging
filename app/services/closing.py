@@ -13,6 +13,16 @@ l'exercice suivant :
   qui reconstitue le resultat dans les capitaux propres de l'exercice suivant ;
 - journal **AN** (a-nouveaux), source `opening`, reference `AN<exercice>`.
 
+**Resultat non affecte (CGNC, comptes 118/119 — R02)** : les comptes 1191/1199
+portent le resultat de l'exercice ; ils sont soldes apres decision d'affectation
+par les organes competents. En cas de **non affectation** au cours de l'exercice
+suivant, le solde est **vire aux comptes 1181/1189** (« resultats nets en
+instance d'affectation », qui portent les resultats des exercices anterieurs non
+encore affectes) : c'est `virer_resultat_non_affecte` (OD equilibree, tracee,
+journal OD, source `reclassement`). Aucune distribution ni reserve n'est
+imposee : le virement constate la non-affectation, il ne decide pas
+l'affectation.
+
 **Regle de calcul des soldes (anti double comptage)** : si l'exercice a lui-meme
 recu des a-nouveaux, ses mouvements suffisent ; sinon (premier exercice, dossier
 anterieur a la correction de l'ecart 9) les soldes sont pris **en cumul depuis
@@ -35,14 +45,20 @@ from app.services.accounting import (
     create_entry,
     ensure_period_open,
     get_fiscal_year,
+    get_journal,
     validate_entry,
 )
 from app.services.reporting import balance_sheet, movements, year_bounds
 
 SOURCE_OUVERTURE = "opening"
+SOURCE_RECLASSEMENT = "reclassement"
 JOURNAL_A_NOUVEAUX = ("AN", "A-nouveaux", "general")
 COMPTE_RESULTAT_CREDITEUR = "1191"  # Resultat net de l'exercice (solde crediteur)
 COMPTE_RESULTAT_DEBITEUR = "1199"  # Resultat net de l'exercice (solde debiteur)
+# Resultats nets en instance d'affectation (CGNC) : exercices anterieurs non
+# encore affectes par les organes competents (R02).
+COMPTE_INSTANCE_CREDITEUR = "1181"
+COMPTE_INSTANCE_DEBITEUR = "1189"
 CLASSES_BILAN = (1, 2, 3, 4, 5)
 
 
@@ -221,6 +237,148 @@ def generer_a_nouveaux(
         "comptes_reportes": len(soldes),
     }
 
+
+
+def virer_resultat_non_affecte(
+    db: Session,
+    company: Company,
+    year: int,
+    *,
+    user_id: int | None = None,
+    date_virement: date | None = None,
+) -> dict:
+    """Vire le resultat reporte 1191/1199 vers 1181/1189 (CGNC, R02).
+
+    En cas de **non affectation** du resultat net au cours de l'exercice
+    suivant, le solde du compte 1191 (benefice) ou 1199 (perte) est vire au
+    compte 1181 ou 1189 (« resultats nets en instance d'affectation »).
+    Ecriture normale, equilibree et tracee (journal OD, source
+    `reclassement`, reference `VIR-<exercice>-1181`) : les a-nouveaux et
+    l'exercice clos restent intacts.
+
+    Controles bloquants (refus motives) :
+    1. l'exercice source (`year - 1`) doit exister et etre **clos** (resultat
+       definitif ; sinon le report n'est pas arrete) ;
+    2. l'exercice cible (`year`) doit etre **ouvert** ;
+    3. le solde reporte 1191/1199 sur `year` doit etre **non nul** (zero :
+       deja affecte ou deja vire — rien a virer) ;
+    4. aucun virement `VIR-<year>-1181` deja comptabilise (pas de doublon).
+    """
+    try:
+        exercice_source = get_fiscal_year(db, company.id, year - 1)
+    except AccountingError as exc:
+        raise AccountingError(
+            f"Virement refuse : l'exercice {year - 1} n'existe pas "
+            "(aucun resultat anterieur a virer)."
+        ) from exc
+    if exercice_source.status == "open":
+        raise AccountingError(
+            f"Virement refuse : l'exercice {year - 1} est encore ouvert ; "
+            "le resultat reporte n'est pas definitif."
+        )
+    exercice_cible = get_fiscal_year(db, company.id, year)
+    ensure_period_open(exercice_cible)
+    debut, fin = year_bounds(year)
+    soldes = {
+        ligne["account_number"]: ligne["solde"]
+        for ligne in movements(db, company.id, debut, fin)
+        if ligne["account_number"]
+        in (COMPTE_RESULTAT_CREDITEUR, COMPTE_RESULTAT_DEBITEUR)
+    }
+    solde_1191 = soldes.get(COMPTE_RESULTAT_CREDITEUR, Decimal("0"))
+    solde_1199 = soldes.get(COMPTE_RESULTAT_DEBITEUR, Decimal("0"))
+    if solde_1191 == 0 and solde_1199 == 0:
+        raise AccountingError(
+            f"Virement refuse : aucun solde 1191/1199 reporte sur {year} "
+            "(resultat deja affecte ou deja vire)."
+        )
+    if solde_1191 != 0 and solde_1199 != 0:
+        raise AccountingError(
+            f"Virement refuse : soldes 1191 ({solde_1191}) et 1199 "
+            f"({solde_1199}) simultanes sur {year} : situation incoherente "
+            "a regulariser avant tout virement."
+        )
+    reference = f"VIR-{year}-1181"
+    existant = db.execute(
+        select(Entry).where(
+            Entry.company_id == company.id, Entry.reference == reference
+        )
+    ).scalars().first()
+    if existant is not None:
+        raise AccountingError(
+            f"Virement refuse : l'ecriture {existant.entry_number} "
+            f"(reference {reference}) existe deja."
+        )
+    if solde_1191 != 0:
+        montant = money(abs(solde_1191))
+        lignes = [
+            {
+                "account_number": COMPTE_RESULTAT_CREDITEUR,
+                "label": f"Solde resultat {year - 1} vire en instance",
+                "debit": montant,
+            },
+            {
+                "account_number": COMPTE_INSTANCE_CREDITEUR,
+                "label": f"Resultat {year - 1} non affecte (CGNC 1181)",
+                "credit": montant,
+            },
+        ]
+        sens = "benefice"
+    else:
+        montant = money(abs(solde_1199))
+        lignes = [
+            {
+                "account_number": COMPTE_INSTANCE_DEBITEUR,
+                "label": f"Resultat {year - 1} non affecte (CGNC 1189)",
+                "debit": montant,
+            },
+            {
+                "account_number": COMPTE_RESULTAT_DEBITEUR,
+                "label": f"Solde resultat {year - 1} vire en instance",
+                "credit": montant,
+            },
+        ]
+        sens = "perte"
+    journal = get_journal(db, company.id, "OD")
+    entry = create_entry(
+        db,
+        company_id=company.id,
+        fiscal_year=exercice_cible,
+        journal=journal,
+        entry_date=date_virement or date(year, 1, 2),
+        label=f"Virement resultat {year - 1} non affecte (1191/1199 vers 1181/1189)",
+        reference=reference,
+        source=SOURCE_RECLASSEMENT,
+        source_id=exercice_source.id,
+        created_by=user_id,
+        lines=lignes,
+    )
+    validate_entry(db, entry, user_id=user_id)
+    log_action(
+        db,
+        action="RESULTAT_VIRE_INSTANCE",
+        entity="Entry",
+        entity_id=entry.id,
+        user_id=user_id,
+        company_id=company.id,
+        payload={
+            "exercice_source": year - 1,
+            "exercice_cible": year,
+            "montant": montant,
+            "sens": sens,
+            "entry_number": entry.entry_number,
+            "reference": reference,
+        },
+    )
+    return {
+        "exercice_source": year - 1,
+        "exercice_cible": year,
+        "montant": montant,
+        "sens": sens,
+        "entry_number": entry.entry_number,
+        "entry_id": entry.id,
+        "reference": reference,
+    }
 
 
 def cloturer_exercice(

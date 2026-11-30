@@ -27,9 +27,24 @@ def test_bornes_de_periode():
     assert period_bounds(2026, quarter=4) == (date(2026, 10, 1), date(2026, 12, 31))
 
 
-def test_echeance_le_20_du_mois_suivant():
-    assert vat_deadline(date(2026, 3, 31)) == date(2026, 4, 20)
-    assert vat_deadline(date(2026, 12, 31)) == date(2027, 1, 20)
+def test_echeance_teledeclaration_fin_du_mois_suivant():
+    # R01 (correction d'une assertion reglementaire anterieure erronee) :
+    # CGI 2026 art. 110/111 : teledeclaration et telepaiement avant
+    # l'expiration du mois suivant. L'ancien "20" ne vaut que pour le mode
+    # classique (papier, residuel depuis l'art. 155).
+    assert vat_deadline(date(2026, 3, 31)) == date(2026, 4, 30)
+    assert vat_deadline(date(2026, 12, 31)) == date(2027, 1, 31)
+
+
+def test_echeance_classique_le_20_du_mois_suivant():
+    from app.services.vat import VAT_MODE_CLASSIQUE
+
+    assert vat_deadline(date(2026, 3, 31), mode=VAT_MODE_CLASSIQUE) == date(
+        2026, 4, 20
+    )
+    assert vat_deadline(date(2026, 12, 31), mode=VAT_MODE_CLASSIQUE) == date(
+        2027, 1, 20
+    )
 
 
 def test_regime_declaration_selon_le_chiffre_d_affaires():
@@ -81,7 +96,8 @@ def test_declaration_tva_collectee_et_deductible(db, ctx):
     assert declaration["tva_nette"] == Decimal("200.00")
     assert declaration["tva_a_payer"] == Decimal("200.00")
     assert declaration["credit_tva_a_reporter"] == Decimal("0.00")
-    assert declaration["echeance"] == date(2026, 4, 20)
+    # R01 : T1 2026 -> teledeclaration avant fin avril 2026 (art. 111).
+    assert declaration["echeance"] == date(2026, 4, 30)
 
     # Un autre trimestre ne contient aucune operation.
     empty = vat_return(db, ctx["company"].id, *period_bounds(2026, quarter=2))

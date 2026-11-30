@@ -1,8 +1,13 @@
 """TVA : regime declaratif, declaration periodique, echeances.
 
 Bareme 2026 : uniquement 20 % (normal) et 10 % (reduit). Regime mensuel si le
-chiffre d'affaires est >= 1 000 000 MAD, trimestriel en dessous ; depot et
-paiement le 20 du mois suivant la periode (portail SIMPL-TVA de la DGI).
+chiffre d'affaires est >= 1 000 000 MAD, trimestriel en dessous ; echeances
+CGI 2026 art. 110/111 (teledeclaration : avant l'expiration du mois suivant ;
+classique : avant le 20), teledeclaration obligatoire art. 155.
+
+Source unique des periodes declaratives : `current_vat_period` (utilisee par le
+tableau de bord, la declaration, le releve EDI et les exports). Aucun ecran ne
+recalcule une periode de son cote (LAC-DEMO-04, ANO-DEMO-001/002).
 """
 
 from __future__ import annotations
@@ -25,6 +30,76 @@ from app.services.reporting import movements
 
 VAT_COLLECTED_PREFIX = "4455"
 VAT_DEDUCTIBLE_PREFIX = "3455"
+
+# Modes de depot de la declaration TVA (R01) : la teledeclaration SIMPL-TVA
+# est obligatoire (CGI art. 155, generalisation a toutes les entreprises
+# depuis 2017) ; la declaration classique (papier) est residuelle.
+VAT_MODE_TELEDECLARATION = "teledeclaration"
+VAT_MODE_CLASSIQUE = "classique"
+VAT_MODES = (VAT_MODE_TELEDECLARATION, VAT_MODE_CLASSIQUE)
+
+# Jour du mois suivant la periode pour la declaration CLASSIQUE (papier) :
+# regle historique conservee pour ce seul mode. Elle ne determine PLUS
+# l'echeance SIMPL-TVA (correction R01 : la teledeclaration suit les
+# articles 110/111, voir `vat_deadline`).
+VAT_CLASSIC_FILING_DAY = 20
+
+VAT_REGIME_MENSUEL = "mensuel"
+VAT_REGIME_TRIMESTRIEL = "trimestriel"
+VAT_REGIMES = (VAT_REGIME_MENSUEL, VAT_REGIME_TRIMESTRIEL)
+
+# Sources des echeances TVA par exercice (R01). Edition de reference : CGI
+# 2026 (loi de finances n° 50-25 ; art. 110 mensuel, art. 111 trimestriel,
+# art. 155 teledeclaration obligatoire). L'art. 169 n'ayant pu etre verifie
+# sur source accessible, aucune regle ne lui est rattachee ; aucune
+# prorogation (week-end, ferie) n'est codee, faute de texte confirmatif.
+SOURCES_ECHEANCES_TVA: dict[int, list[dict[str, str]]] = {
+    2025: [
+        {
+            "element": "TVA mensuelle - teledeclaration et telepaiement",
+            "valeur": "avant l'expiration du mois suivant le mois declare",
+            "base": "mois civil declare (regime mensuel)",
+            "source": "CGI art. 110 (par continuite de la regle 2026)",
+            "statut": "documente (a confirmer sur l'edition CGI 2025)",
+        },
+        {
+            "element": "TVA trimestrielle - teledeclaration et telepaiement",
+            "valeur": "avant l'expiration du premier mois suivant le trimestre",
+            "base": "trimestre civil declare (regime trimestriel)",
+            "source": "CGI art. 111 (par continuite de la regle 2026)",
+            "statut": "documente (a confirmer sur l'edition CGI 2025)",
+        },
+    ],
+    2026: [
+        {
+            "element": "TVA mensuelle - teledeclaration et telepaiement",
+            "valeur": "avant l'expiration du mois suivant le mois declare",
+            "base": "mois civil declare (regime mensuel)",
+            "source": "CGI 2026 art. 110 ; teledeclaration obligatoire art. 155",
+            "statut": "documente",
+        },
+        {
+            "element": "TVA trimestrielle - teledeclaration et telepaiement",
+            "valeur": "avant l'expiration du premier mois suivant le trimestre",
+            "base": "trimestre civil declare (regime trimestriel)",
+            "source": "CGI 2026 art. 111 ; teledeclaration obligatoire art. 155",
+            "statut": "documente",
+        },
+        {
+            "element": "TVA - declaration classique (papier, residuelle)",
+            "valeur": "avant le 20 du mois suivant la periode",
+            "base": "mois ou trimestre declare",
+            "source": "regle historique papier (pratique documentee) ; "
+            "residuelle depuis la generalisation art. 155 (2017)",
+            "statut": "documente (a confirmer)",
+        },
+    ],
+}
+
+
+def sources_echeance_tva(exercice: int) -> list[dict[str, str]]:
+    """Sources documentees des echeances TVA d'un exercice ([] si inconnu)."""
+    return SOURCES_ECHEANCES_TVA.get(int(exercice), [])
 
 
 def suggested_vat_regime(ca_annuel: Decimal | int | float | str) -> str:
@@ -58,17 +133,147 @@ def period_bounds(
     raise AccountingError("Precisez le mois (regime mensuel) ou le trimestre")
 
 
-def vat_deadline(date_to: date) -> date:
-    """Echeance legale : le 20 du mois suivant la periode declairee."""
+def vat_deadline(date_to: date, *, mode: str = VAT_MODE_TELEDECLARATION) -> date:
+    """Echeance legale de la periode declaree (fin `date_to`), selon le mode.
+
+    - Teledeclaration SIMPL-TVA (defaut, obligatoire - CGI art. 155) : depot
+      et telepaiement **avant l'expiration du mois suivant** la periode -
+      art. 110 (mensuel) et art. 111 (trimestriel), CGI 2026 : l'echeance est
+      le **dernier jour du mois suivant** la fin de periode (fevrier et
+      bissextiles traites) ;
+    - Declaration classique (papier, residuelle) : avant le 20 du mois
+      suivant (`VAT_CLASSIC_FILING_DAY`).
+
+    Correction R01 d'une assertion anterieure erronee : le "20" ne regit
+    pas la teledeclaration SIMPL-TVA ; il ne s'applique qu'au mode classique.
+
+    Source : CGI 2026 art. 110 (mensuel) et 111 (trimestriel) ;
+    teledeclaration obligatoire art. 155. Le jour d'exigibilite n'est code
+    en dur pour aucun mode : fin de mois calculee, ou `VAT_CLASSIC_FILING_DAY`
+    pour le mode classique.
+    """
+    if mode not in VAT_MODES:
+        raise AccountingError(
+            f"Mode de depot invalide : {mode!r} "
+            f"(attendu : {', '.join(VAT_MODES)})"
+        )
+    if mode == VAT_MODE_CLASSIQUE:
+        if date_to.month == 12:
+            return date(date_to.year + 1, 1, VAT_CLASSIC_FILING_DAY)
+        return date(date_to.year, date_to.month + 1, VAT_CLASSIC_FILING_DAY)
     if date_to.month == 12:
-        return date(date_to.year + 1, 1, 20)
-    return date(date_to.year, date_to.month + 1, 20)
+        return date(date_to.year + 1, 1, 31)
+    return _end_of_month(date_to.year, date_to.month + 1)
+
+
+def current_vat_period(
+    vat_regime: str | None, year: int, today: date | None = None
+) -> tuple[date, date, str, str, str]:
+    """Periode declarative en cours selon le regime de la societe.
+
+    Source unique utilisee par le tableau de bord, la declaration TVA, le
+    releve des deductions et les exports EDI (ANO-DEMO-001) : un dossier au
+    regime mensuel suit des periodes mensuelles, un dossier trimestriel des
+    periodes trimestrielles - aucun agregat analytique ne s'y substitue.
+
+    Retourne (debut, fin, libelle, month, quarter) : `month`/`quarter`
+    renseignent le selecteur de periode des ecrans (l'autre reste vide).
+    """
+    jour = today or date.today()
+    regime = (vat_regime or "").strip().lower()
+    if regime not in VAT_REGIMES:
+        regime = VAT_REGIME_TRIMESTRIEL
+    if regime == VAT_REGIME_MENSUEL:
+        mois = min(max(jour.month, 1), 12)
+        debut, fin = period_bounds(year, month=mois)
+        return debut, fin, f"mois {mois:02d}/{year}", str(mois), ""
+    trimestre = (jour.month - 1) // 3 + 1
+    debut, fin = period_bounds(year, quarter=trimestre)
+    return debut, fin, f"T{trimestre} {year}", "", str(trimestre)
+
+
+def prochaine_echeance_tva(
+    db: Session, company_id: int, vat_regime: str | None, year: int,
+    today: date | None = None, *, mode: str = VAT_MODE_TELEDECLARATION,
+) -> dict:
+    """Prochaine echeance TVA : premiere periode non declaree, sinon en cours.
+
+    Tient compte des obligations deja declarees (`tax_declarations`, type TVA,
+    statuts « soumise » / « acceptee ») : une periode declaree n'est plus due.
+    Sans declaration enregistree, l'echeance est celle de la periode en cours.
+    La plus ancienne periode non declaree est retournee en premier (une
+    echeance passee signale un retard : `en_retard`). L'echeance suit le mode
+    de depot (`teledeclaration` par defaut, voir `vat_deadline`, R01).
+    """
+    from app.models.declaration import (
+        DECLARATION_ACCEPTEE,
+        DECLARATION_SOUMISE,
+        DECLARATION_TVA,
+        TaxDeclaration,
+    )
+
+    jour = today or date.today()
+    regime = (vat_regime or "").strip().lower()
+    if regime not in VAT_REGIMES:
+        regime = VAT_REGIME_TRIMESTRIEL
+    declarees = {
+        row[0]
+        for row in db.execute(
+            select(TaxDeclaration.periode).where(
+                TaxDeclaration.company_id == company_id,
+                TaxDeclaration.type == DECLARATION_TVA,
+                TaxDeclaration.statut.in_(
+                    (DECLARATION_SOUMISE, DECLARATION_ACCEPTEE)
+                ),
+            )
+        ).all()
+    }
+    periodes: list[tuple[str, date, date]] = []
+    if regime == VAT_REGIME_MENSUEL:
+        for mois in range(1, 13):
+            debut, fin = period_bounds(year, month=mois)
+            periodes.append((f"{year}-{mois:02d}", debut, fin))
+    else:
+        for trimestre in range(1, 5):
+            debut, fin = period_bounds(year, quarter=trimestre)
+            periodes.append((f"{year}-T{trimestre}", debut, fin))
+    for cle, debut, fin in periodes:
+        if cle in declarees:
+            continue
+        echeance = vat_deadline(fin, mode=mode)
+        return {
+            "periode": cle,
+            "debut": debut,
+            "fin": fin,
+            "echeance": echeance,
+            "mode": mode,
+            "declaree": False,
+            "en_retard": echeance < jour,
+        }
+    debut, fin, _libelle, _mois, _trimestre = current_vat_period(
+        regime, year, today=jour
+    )
+    return {
+        "periode": f"{year}-{jour.month:02d}" if regime == VAT_REGIME_MENSUEL
+        else f"{year}-T{(jour.month - 1) // 3 + 1}",
+        "debut": debut,
+        "fin": fin,
+        "echeance": vat_deadline(fin, mode=mode),
+        "mode": mode,
+        "declaree": True,
+        "en_retard": False,
+    }
 
 
 def vat_return(
-    db: Session, company_id: int, date_from: date, date_to: date
+    db: Session, company_id: int, date_from: date, date_to: date,
+    *, mode: str = VAT_MODE_TELEDECLARATION,
 ) -> dict:
-    """Declaration de TVA d'une periode : collectee, deductible, net, credit."""
+    """Declaration de TVA d'une periode : collectee, deductible, net, credit.
+
+    L'echeance suit le mode de depot (`teledeclaration` par defaut,
+    obligatoire - CGI art. 155 ; voir `vat_deadline`, R01).
+    """
     rows = movements(db, company_id, date_from, date_to)
     collectee = money(
         sum(
@@ -92,7 +297,8 @@ def vat_return(
         "tva_nette": nette,
         "tva_a_payer": nette if nette > 0 else money(0),
         "credit_tva_a_reporter": money(-nette) if nette < 0 else money(0),
-        "echeance": vat_deadline(date_to),
+        "echeance": vat_deadline(date_to, mode=mode),
+        "mode_depot": mode,
         "detail": [
             r
             for r in rows

@@ -80,8 +80,8 @@ async def _rediriger_vers_connexion(
 
 @app.exception_handler(NotAuthorized)
 async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
-    """Role insuffisant pour l'operation demandee."""
-    return render(
+    """Role insuffisant pour l'operation demandee (refus HTTP 403 explicite)."""
+    reponse = render(
         request,
         "erreur.html",
         title="Accès refusé",
@@ -91,6 +91,8 @@ async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
             "du dossier pour obtenir les droits nécessaires."
         ),
     )
+    reponse.status_code = 403
+    return reponse
 
 
 @app.get("/api", tags=["systeme"], summary="Informations techniques sur l'application")

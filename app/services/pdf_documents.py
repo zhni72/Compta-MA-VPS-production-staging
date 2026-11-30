@@ -47,9 +47,12 @@ from app.services.edi_tva import (
 from app.services.vat import period_bounds
 from app.services.etats_synthese import (
     bilan_normal,
+    capacite_autofinancement,
+    cpc_detaille,
     etat_soldes_gestion,
     exercice_clos,
     notes_etic,
+    tableau_financement,
 )
 from app.services.pdf import Colonne, Document, Tableau, rendre_pdf
 
@@ -354,9 +357,13 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
 
 
 def pdf_cpc(db: Session, company: Company, exercice: int) -> bytes:
-    """CPC PDF : charges (classe 6), produits (classe 7) et resultat de l'exercice."""
+    """CPC PDF : charges (classe 6), produits (classe 7) et resultat de l'exercice.
+
+    Meme moteur que l'ecran (`cpc_detaille`, ANO-DEMO-005) : resultat avant
+    impot, impot sur les resultats et comparatif N-1.
+    """
     date_from, date_to = reporting.year_bounds(exercice)
-    cpc = reporting.income_statement(db, company.id, date_from, date_to)
+    cpc = cpc_detaille(db, company.id, date_from, date_to)
     provisoire = mention_provisoire(db, company.id, exercice)
 
     def lignes(classe: list[dict], inverser: bool) -> list[list[str]]:
@@ -393,6 +400,8 @@ def pdf_cpc(db: Session, company: Company, exercice: int) -> bytes:
             lignes=[
                 ["Total des produits", format_montant(cpc["total_produits"])],
                 ["Total des charges", format_montant(cpc["total_charges"])],
+                ["Resultat avant impot", format_montant(cpc["resultat_avant_impot"])],
+                ["Impot sur les resultats (67)", format_montant(cpc["impot_sur_resultats"])],
                 [
                     f"Resultat ({cpc['nature_resultat']})",
                     format_montant(cpc["resultat"]),
@@ -400,6 +409,53 @@ def pdf_cpc(db: Session, company: Company, exercice: int) -> bytes:
             ],
         ),
     ]
+    comparatif = cpc["comparatif_n_1"]
+    if comparatif is not None:
+        tableaux.append(
+            Tableau(
+                titre=f"COMPARATIF N / N-1 (exercice {comparatif['exercice']})",
+                colonnes=(
+                    Colonne("Element", largeur=70),
+                    Colonne(f"N ({exercice})", largeur=40, alignement="right"),
+                    Colonne(f"N-1 ({comparatif['exercice']})", largeur=40, alignement="right"),
+                ),
+                lignes=[
+                    [
+                        "Total des produits",
+                        format_montant(cpc["total_produits"]),
+                        format_montant(comparatif["total_produits"]),
+                    ],
+                    [
+                        "Total des charges",
+                        format_montant(cpc["total_charges"]),
+                        format_montant(comparatif["total_charges"]),
+                    ],
+                    [
+                        "Resultat avant impot",
+                        format_montant(cpc["resultat_avant_impot"]),
+                        format_montant(comparatif["resultat_avant_impot"]),
+                    ],
+                    [
+                        "Impot sur les resultats",
+                        format_montant(cpc["impot_sur_resultats"]),
+                        format_montant(comparatif["impot_sur_resultats"]),
+                    ],
+                    [
+                        "Resultat net",
+                        format_montant(cpc["resultat"]),
+                        format_montant(comparatif["resultat_net"]),
+                    ],
+                ],
+            )
+        )
+    else:
+        tableaux.append(
+            Tableau(
+                titre="COMPARATIF N / N-1",
+                colonnes=(Colonne("Element", largeur=150),),
+                lignes=[[cpc["mention_comparatif"] or "Sans objet."]],
+            )
+        )
     document = _document(
         titre=f"COMPTE DE PRODUITS ET CHARGES - exercice {exercice}",
         sous_titre="Etats de synthese CGNC : CPC (les soldes de gestion figurent dans l'ESG)",
@@ -412,9 +468,14 @@ def pdf_cpc(db: Session, company: Company, exercice: int) -> bytes:
 
 
 def pdf_esg(db: Session, company: Company, exercice: int) -> bytes:
-    """ESG PDF : marge brute, valeur ajoutee, EBE, resultats (exploitation, courant, net)."""
+    """ESG PDF : marge brute, valeur ajoutee, EBE, resultats (exploitation, courant, net).
+
+    Complete par la CAF et l'autofinancement (methode additive du CGNC,
+    ANO-DEMO-006) : memes retraitements reglementaires que l'ecran.
+    """
     date_from, date_to = reporting.year_bounds(exercice)
     esg = etat_soldes_gestion(db, company.id, date_from, date_to)
+    caf = capacite_autofinancement(db, company.id, date_from, date_to, esg=esg)
     provisoire = mention_provisoire(db, company.id, exercice)
 
     lignes_soldes = [
@@ -433,6 +494,26 @@ def pdf_esg(db: Session, company: Company, exercice: int) -> bytes:
             ),
             lignes=lignes_soldes,
             total=["RESULTAT NET DE L'EXERCICE", format_montant(esg["resultat_net"])],
+        ),
+        Tableau(
+            titre="CAPACITE D'AUTOFINANCEMENT (CGNC, methode additive)",
+            colonnes=(
+                Colonne("Retraitement", largeur=110),
+                Colonne("Montant", largeur=40, alignement="right"),
+            ),
+            lignes=[
+                [libelle, format_montant(montant)]
+                for libelle, montant in caf["retraitements"]
+            ]
+            + [
+                ["CAPACITE D'AUTOFINANCEMENT (CAF)", format_montant(caf["caf"])],
+                ["- Distributions de l'exercice (4465)", format_montant(caf["distributions"])],
+            ]
+            + [
+                [libelle, format_montant(montant)]
+                for libelle, montant in caf["memoire_exclusions"]
+            ],
+            total=["AUTOFINANCEMENT", format_montant(caf["autofinancement"])],
         ),
         Tableau(
             titre="DETAIL PAR FAMILLE DE COMPTES (racines de gestion)",
@@ -481,12 +562,13 @@ def pdf_esg(db: Session, company: Company, exercice: int) -> bytes:
 
 
 def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
-    """ETIC PDF : notes annexes (informations complementaires) et donnees indisponibles.
+    """ETIC PDF : notes annexes (informations complementaires) et donnees manquantes.
 
-    Les notes calculables sont produites depuis la comptabilite ; les informations
-    qui dependent d'un module non encore developpe (paie, immobilisations,
-    stocks) sont **explicitement listees** avec leur origine : aucune donnee n'est
-    inventee (CDC GLOBAL, regle permanente n° 2).
+    Les notes calculables sont produites depuis la comptabilite et les modules
+    Paie, Immobilisations et Stocks ; les informations manquantes sont
+    **explicitement listees** avec leur statut (disponible, non applicable, a
+    renseigner, indisponible) : aucune donnee n'est inventee (CDC GLOBAL,
+    regle permanente n° 2).
     """
     date_from, date_to = reporting.year_bounds(exercice)
     etic = notes_etic(db, company.id, date_from, date_to)
@@ -503,7 +585,15 @@ def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
                 compte, libelle, montant = ligne
                 lignes.append([str(compte), str(libelle), format_montant(montant)])
             else:
-                lignes.append([str(ligne[0]), str(ligne[1])])
+                element, valeur = ligne[0], ligne[1]
+                lignes.append(
+                    [
+                        str(element),
+                        format_montant(valeur)
+                        if isinstance(valeur, (Decimal, int, float))
+                        else str(valeur),
+                    ]
+                )
         if note["commentaire"]:
             lignes.append(([""] * (nb - 1)) + [note["commentaire"]])
         total = None
@@ -525,7 +615,44 @@ def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
                 total=total,
             )
         )
+        mouvements = note.get("mouvements")
+        if mouvements:
+            titres_mouv = mouvements["colonnes"]
+            nb_mouv = len(titres_mouv)
+            lignes_mouv = [
+                [
+                    str(ligne[0]),
+                    format_montant(ligne[1])
+                    if isinstance(ligne[1], (Decimal, int, float))
+                    else str(ligne[1]),
+                ]
+                for ligne in mouvements["lignes"]
+            ]
+            tableaux.append(
+                Tableau(
+                    titre=f"Note {note['numero']} - {mouvements['titre']}",
+                    colonnes=tuple(
+                        Colonne(titre, largeur=largeur)
+                        for titre, largeur in zip(titres_mouv, largeurs[nb_mouv])
+                    ),
+                    lignes=lignes_mouv,
+                    total=([""] * (nb_mouv - 1))
+                    + [format_montant(mouvements["total"])],
+                )
+            )
 
+    disponibles = etic.get("disponibles", [])
+    if disponibles:
+        tableaux.append(
+            Tableau(
+                titre="INFORMATIONS COMPLEMENTAIRES DISPONIBLES",
+                colonnes=(
+                    Colonne("Information", largeur=75),
+                    Colonne("Source / detail", largeur=85),
+                ),
+                lignes=[[information, origine] for information, origine in disponibles],
+            )
+        )
     tableaux.append(
         Tableau(
             titre="INFORMATIONS NON DISPONIBLES (transparence)",
@@ -554,6 +681,115 @@ def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
 # ---------------------------------------------------------------------------
 # Pieces comptables
 # ---------------------------------------------------------------------------
+def pdf_financement(db: Session, company: Company, exercice: int) -> bytes:
+    """Tableau de financement CGNC (emplois / ressources), modele normal.
+
+    Meme moteur que l'ecran (`tableau_financement`, ANO-DEMO-010) : masses
+    N / N-1, ressources et emplois stables, variations du FR, du BFR et de la
+    tresorerie. Document CGNC — ni tableau de flux ni tresorerie previsionnelle.
+    """
+    date_from, date_to = reporting.year_bounds(exercice)
+    financement = tableau_financement(db, company.id, exercice)
+    provisoire = mention_provisoire(db, company.id, exercice)
+    masses_n = financement["masses_n"]
+    masses_n_1 = financement["masses_n_1"]
+
+    def ligne_masse(rubrique: str, libelle: str) -> list[str]:
+        return [
+            libelle,
+            format_montant(masses_n[rubrique]),
+            format_montant(masses_n_1[rubrique]),
+            format_montant(masses_n[rubrique] - masses_n_1[rubrique]),
+        ]
+
+    tableaux = [
+        Tableau(
+            titre="SYNTHESE DES MASSES DU BILAN (CGNC)",
+            colonnes=(
+                Colonne("Masse", largeur=60),
+                Colonne(f"N ({exercice})", largeur=30, alignement="right"),
+                Colonne("N-1", largeur=30, alignement="right"),
+                Colonne("Variation", largeur=30, alignement="right"),
+            ),
+            lignes=[
+                ligne_masse("financement_permanent", "Financement permanent"),
+                ligne_masse("actif_immobilise", "- Actif immobilise"),
+                ligne_masse("fonds_roulement", "= FONDS DE ROULEMENT FONCTIONNEL (FRF)"),
+                ligne_masse("actif_circulant", "Actif circulant hors tresorerie"),
+                ligne_masse("passif_circulant", "- Passif circulant hors tresorerie"),
+                ligne_masse("besoin_en_fonds_de_roulement", "= BESOIN DE FINANCEMENT GLOBAL (BFG)"),
+                ligne_masse("tresorerie_nette", "= TRESORERIE NETTE (FRF - BFG)"),
+            ],
+        ),
+        Tableau(
+            titre="RESSOURCES STABLES DE L'EXERCICE",
+            colonnes=(
+                Colonne("Ressource", largeur=110),
+                Colonne("Montant", largeur=40, alignement="right"),
+            ),
+            lignes=[
+                [libelle, format_montant(montant)]
+                for libelle, montant in financement["lignes_ressources"]
+            ],
+            total=[
+                "TOTAL DES RESSOURCES",
+                format_montant(financement["total_ressources"]),
+            ],
+        ),
+        Tableau(
+            titre="EMPLOIS STABLES DE L'EXERCICE",
+            colonnes=(
+                Colonne("Emploi", largeur=110),
+                Colonne("Montant", largeur=40, alignement="right"),
+            ),
+            lignes=[
+                [libelle, format_montant(montant)]
+                for libelle, montant in financement["lignes_emplois"]
+            ],
+            total=["TOTAL DES EMPLOIS", format_montant(financement["total_emplois"])],
+        ),
+        Tableau(
+            titre="VARIATIONS ET CONTROLES",
+            colonnes=(
+                Colonne("Controle", largeur=110),
+                Colonne("Montant", largeur=40, alignement="right"),
+            ),
+            lignes=[
+                [
+                    "Variation du fonds de roulement fonctionnel (masses)",
+                    format_montant(financement["delta_fonds_roulement"]),
+                ],
+                [
+                    "Variation du fonds de roulement fonctionnel (flux)",
+                    format_montant(financement["variation_fr_flux"]),
+                ],
+                [
+                    "Ecart masses / flux",
+                    format_montant(financement["ecart_fr_masses_flux"]),
+                ],
+                ["Variation du BFG", format_montant(financement["delta_bfr"])],
+                [
+                    "Variation de tresorerie",
+                    format_montant(financement["delta_tresorerie"]),
+                ],
+                [
+                    "Controle : variation TN = variation FRF - variation BFG",
+                    "OK" if financement["coherent"] else "A VERIFIER",
+                ],
+            ],
+        ),
+    ]
+    document = _document(
+        titre=f"TABLEAU DE FINANCEMENT - exercice {exercice}",
+        sous_titre="Etats de synthese CGNC, modele normal (emplois / ressources)",
+        entete=_entete(company, exercice, date_from, date_to),
+        tableaux=tableaux,
+        pied="Document genere par Compta MA - conservation obligatoire 10 ans (CGNC / CGI).",
+        provisoire=provisoire,
+    )
+    return rendre_pdf(document)
+
+
 def nom_fichier_pdf(prefixe: str, *elements: object) -> str:
     """Nom de fichier PDF normalise (sans accent, espace ni caractere special)."""
     morceaux = [str(element) for element in elements if element not in (None, "")]

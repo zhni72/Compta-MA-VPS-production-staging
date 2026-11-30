@@ -24,6 +24,7 @@ from app.services import assets as immobilisations
 from app.services import audit_trail as piste
 from app.services import banking
 from app.services import closing as cloture
+from app.services import etats_synthese as synthese
 from app.services import edi_dts
 from app.services import greffe as depot_greffe
 from app.services import liasse_edi
@@ -93,18 +94,24 @@ from app.services.invoicing import (
 from app.services.parties import create_third_party, find_third_party
 from app.services.reporting import (
     balance_generale,
-    balance_sheet,
     grand_livre,
     income_statement,
     journal_entries,
     year_bounds,
 )
-from app.services.vat import period_bounds, vat_return, vat_summary_by_rate
+from app.services.vat import (
+    current_vat_period,
+    period_bounds,
+    prochaine_echeance_tva,
+    vat_return,
+    vat_summary_by_rate,
+)
 from app.web.deps import (
     COMPANY_COOKIE,
     ROLE_LABELS_WEB,
     SESSION_COOKIE,
     NotAuthorized,
+    exiger_ecriture,
     format_amount,
     get_web_company,
     get_web_user,
@@ -245,9 +252,13 @@ def tableau_de_bord(
             Decimal("0"),
         )
 
-    trimestre = (date.today().month - 1) // 3 + 1
-    tva_debut, tva_fin = period_bounds(exercice, quarter=trimestre)
+    # Periode declarative selon le regime du dossier (ANO-DEMO-001) : mensuelle
+    # pour un dossier mensuel, trimestrielle pour un dossier trimestriel.
+    tva_debut, tva_fin, tva_libelle, _tva_mois, _tva_trimestre = current_vat_period(
+        company.vat_regime, exercice
+    )
     tva = vat_return(db, company.id, tva_debut, tva_fin)
+    prochaine_tva = prochaine_echeance_tva(db, company.id, company.vat_regime, exercice)
 
     derniers = db.execute(
         select(Invoice)
@@ -292,11 +303,14 @@ def tableau_de_bord(
         resultat=cpc["resultat"],
         total_produits=cpc["total_produits"],
         total_charges=cpc["total_charges"],
-        tva_periode=f"T{trimestre} {exercice}",
+        tva_periode=tva_libelle,
+        tva_regime=company.vat_regime,
         tva_collectee=tva["tva_collectee"],
         tva_deductible=tva["tva_deductible"],
         tva_a_payer=tva["tva_a_payer"],
-        echeance_tva=tva["echeance"],
+        echeance_tva=prochaine_tva["echeance"],
+        echeance_tva_periode=prochaine_tva["periode"],
+        echeance_tva_en_retard=prochaine_tva["en_retard"],
         tresorerie=solde("514") + solde("516") + solde("511"),
         creances_clients=solde("342"),
         dettes_fournisseurs=-solde("441"),
@@ -378,6 +392,7 @@ def creer_tiers(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -544,6 +559,7 @@ def creer_facture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -921,6 +937,7 @@ def creer_ecriture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -971,6 +988,7 @@ def valider_ecriture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -993,6 +1011,7 @@ def extourner_ecriture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -1052,6 +1071,7 @@ def creer_compte(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     try:
         ensure_account(db, number.strip(), label=label.strip(), is_collectif=is_collectif == "1")
@@ -1182,6 +1202,8 @@ def page_cpc(
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     exercice = year or current_year(company, db)
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
+    # ANO-DEMO-005 : CPC detaille (meme moteur que le PDF : resultat avant
+    # impot, impot sur les resultats, resultat net, comparatif N-1).
     return render(
         request,
         "etats_cpc.html",
@@ -1189,7 +1211,7 @@ def page_cpc(
         company=company,
         title="Compte de produits et charges",
         active="cpc",
-        cpc=income_statement(db, company.id, debut, fin),
+        cpc=synthese.cpc_detaille(db, company.id, debut, fin),
         libelle=libelle,
         exercice=exercice,
         month=month,
@@ -1211,6 +1233,9 @@ def page_bilan(
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     exercice = year or current_year(company, db)
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
+    # ANO-DEMO-003 : l'ecran utilise le moteur officiel `bilan_normal` (brut /
+    # amortissements et provisions / net), identique au PDF — les comptes 28x,
+    # 29x, 39x, 49x et 59x sont presentes en deduction de l'actif, jamais au passif.
     return render(
         request,
         "etats_bilan.html",
@@ -1218,7 +1243,7 @@ def page_bilan(
         company=company,
         title="Bilan",
         active="bilan",
-        bilan=balance_sheet(db, company.id, debut, fin),
+        bilan=synthese.bilan_normal(db, company.id, debut, fin),
         cgnc=CGNC_CLASSES,
         libelle=libelle,
         exercice=exercice,
@@ -1286,12 +1311,10 @@ def page_tva(
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     exercice = year or current_year(company, db)
-    # Par défaut : période en cours selon le régime déclaratif de la société.
+    # Par défaut : période en cours selon le régime déclaratif de la société
+    # (source unique `current_vat_period`, ANO-DEMO-001).
     if not month and not quarter:
-        if company.vat_regime == "mensuel":
-            month = str(date.today().month)
-        else:
-            quarter = str((date.today().month - 1) // 3 + 1)
+        _d, _f, _l, month, quarter = current_vat_period(company.vat_regime, exercice)
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     declaration = vat_return(db, company.id, debut, fin)
     debut_exercice, fin_exercice = year_bounds(exercice)
@@ -1331,10 +1354,7 @@ def _periode_edi(company: Company, year: int | None, month: str, quarter: str):
     """Periode du relevé : mois ou trimestre selon le regime de la societe."""
     exercice = year or date.today().year
     if not month and not quarter:
-        if company.vat_regime == "mensuel":
-            month = str(date.today().month)
-        else:
-            quarter = str((date.today().month - 1) // 3 + 1)
+        _d, _f, _l, month, quarter = current_vat_period(company.vat_regime, exercice)
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     return debut, fin, libelle, exercice, month, quarter
 
@@ -1627,77 +1647,6 @@ def creer_exercice(
     return redirect_to("/parametres/exercices", f"Exercice {year} ouvert.")
 
 
-@router.post("/parametres/exercices/{year}/{statut}")
-def changer_statut_exercice(
-    year: int,
-    statut: str,
-    motif: str = Form(""),
-    regenerer_a_nouveaux: str = Form(""),
-    user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
-    db: Session = Depends(get_db),
-) -> RedirectResponse:
-    """Change l'etat d'un exercice **par les services metier** (P1, A9/A10).
-
-    - ``open`` : **reouverture encadree** (motif obligatoire, verrous verifies,
-      impact sur N+1 restitue et regeneration des a-nouveaux demandee
-      explicitement) ;
-    - ``closed`` : clôture par le service (controle du bilan) ;
-    - ``locked`` : verrouillage definitif trace d'un exercice clos.
-
-    Aucun changement de statut n'est ecrit directement en base.
-    """
-    if company is None:
-        return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    if statut not in ("open", "closed", "locked"):
-        return redirect_to("/parametres/exercices", "Statut invalide.", "error")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
-        raise NotAuthorized()
-    exercice = selected_fiscal_year(db, company, year)
-    if exercice is None:
-        return redirect_to("/parametres/exercices", "Exercice introuvable.", "error")
-    try:
-        if statut == "open":
-            resultat = cloture.reouvrir_exercice(
-                db,
-                company,
-                year,
-                motif=motif,
-                user_id=user.id,
-                regenerer_a_nouveaux=regenerer_a_nouveaux == "1",
-            )
-            db.commit()
-            return redirect_to(
-                "/parametres/exercices",
-                f"Exercice {year} réouvert (motif tracé). Impact : "
-                f"{resultat['impact_suivant']}.",
-                "warning",
-            )
-        if statut == "closed":
-            resultat = cloture.cloturer_exercice(db, company, year, user_id=user.id)
-            db.commit()
-            return redirect_to(
-                "/parametres/exercices",
-                f"Exercice {year} clôturé : résultat net "
-                f"{format_amount(resultat['resultat_net'])} DH, à-nouveaux "
-                f"{'générés' if resultat['a_nouveaux'] else 'non générés'}.",
-            )
-        resultat = cloture.verrouiller_exercice(
-            db, company, year, motif=motif, user_id=user.id
-        )
-        db.commit()
-        return redirect_to(
-            "/parametres/exercices",
-            f"Exercice {year} verrouillé définitivement (motif tracé).",
-            "warning",
-        )
-    except AccountingError as exc:
-        db.rollback()
-        return redirect_to("/parametres/exercices", f"Opération refusée : {exc}", "error")
-
-
 @router.get("/parametres/utilisateurs", response_class=HTMLResponse)
 def page_utilisateurs(
     request: Request,
@@ -1807,7 +1756,7 @@ def telecharger_etat_pdf(
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Telechargement PDF d'un etat de synthese : bilan, cpc, esg ou etic."""
+    """Telechargement PDF d'un etat de synthese : bilan, cpc, esg, etic, financement."""
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
@@ -1817,6 +1766,7 @@ def telecharger_etat_pdf(
         "cpc": documents_pdf.pdf_cpc,
         "esg": documents_pdf.pdf_esg,
         "etic": documents_pdf.pdf_etic,
+        "financement": documents_pdf.pdf_financement,
     }
     generateur = generateurs.get(etat.lower())
     if generateur is None:
@@ -2091,6 +2041,7 @@ def creer_immobilisation_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre une fiche d'immobilisation (et son écriture d'acquisition si demandé)."""
     redirection = _societe_pdf(company)
@@ -2145,6 +2096,7 @@ def comptabiliser_dotations_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate en une action les dotations de toutes les immobilisations en service."""
     redirection = _societe_pdf(company)
@@ -2245,6 +2197,7 @@ def doter_immobilisation(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate la dotation aux amortissements d'un exercice (6193x / 283x)."""
     redirection = _societe_pdf(company)
@@ -2279,6 +2232,7 @@ def ceder_immobilisation_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cède une immobilisation : produit, sortie d'actif et régularisation art. 106."""
     redirection = _societe_pdf(company)
@@ -2319,6 +2273,7 @@ def rebut_immobilisation(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Met une immobilisation au rebut (sortie d'actif sans contrepartie)."""
     redirection = _societe_pdf(company)
@@ -2507,6 +2462,7 @@ def importer_releve_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Importe un relevé collé au format CSV normalisé (point-virgule)."""
     redirection = _societe_pdf(company)
@@ -2542,6 +2498,7 @@ def rapprochement_automatique_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Apparie automatiquement les lignes du relevé (montant exact, date proche)."""
     redirection = _societe_pdf(company)
@@ -2568,6 +2525,7 @@ def rapprocher_ligne_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Rapproche (ou ajuste) une ligne de relevé avec une écriture de trésorerie."""
     redirection = _societe_pdf(company)
@@ -2604,6 +2562,7 @@ def de_rapprocher_ligne_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Annule le rapprochement d'une ligne de relevé."""
     redirection = _societe_pdf(company)
@@ -2701,6 +2660,77 @@ def verrouiller_periode_web(
     )
 
 
+@router.post("/parametres/exercices/{year}/{statut}")
+def changer_statut_exercice(
+    year: int,
+    statut: str,
+    motif: str = Form(""),
+    regenerer_a_nouveaux: str = Form(""),
+    user: User = Depends(get_web_user),
+    company: Company | None = Depends(get_web_company),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Change l'etat d'un exercice **par les services metier** (P1, A9/A10).
+
+    - ``open`` : **reouverture encadree** (motif obligatoire, verrous verifies,
+      impact sur N+1 restitue et regeneration des a-nouveaux demandee
+      explicitement) ;
+    - ``closed`` : clôture par le service (controle du bilan) ;
+    - ``locked`` : verrouillage definitif trace d'un exercice clos.
+
+    Aucun changement de statut n'est ecrit directement en base.
+    """
+    if company is None:
+        return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
+    if statut not in ("open", "closed", "locked"):
+        return redirect_to("/parametres/exercices", "Statut invalide.", "error")
+    if not user.is_superadmin and not user.role_codes.intersection(
+        ("ADMIN", "EXPERT_COMPTABLE")
+    ):
+        raise NotAuthorized()
+    exercice = selected_fiscal_year(db, company, year)
+    if exercice is None:
+        return redirect_to("/parametres/exercices", "Exercice introuvable.", "error")
+    try:
+        if statut == "open":
+            resultat = cloture.reouvrir_exercice(
+                db,
+                company,
+                year,
+                motif=motif,
+                user_id=user.id,
+                regenerer_a_nouveaux=regenerer_a_nouveaux == "1",
+            )
+            db.commit()
+            return redirect_to(
+                "/parametres/exercices",
+                f"Exercice {year} réouvert (motif tracé). Impact : "
+                f"{resultat['impact_suivant']}.",
+                "warning",
+            )
+        if statut == "closed":
+            resultat = cloture.cloturer_exercice(db, company, year, user_id=user.id)
+            db.commit()
+            return redirect_to(
+                "/parametres/exercices",
+                f"Exercice {year} clôturé : résultat net "
+                f"{format_amount(resultat['resultat_net'])} DH, à-nouveaux "
+                f"{'générés' if resultat['a_nouveaux'] else 'non générés'}.",
+            )
+        resultat = cloture.verrouiller_exercice(
+            db, company, year, motif=motif, user_id=user.id
+        )
+        db.commit()
+        return redirect_to(
+            "/parametres/exercices",
+            f"Exercice {year} verrouillé définitivement (motif tracé).",
+            "warning",
+        )
+    except AccountingError as exc:
+        db.rollback()
+        return redirect_to("/parametres/exercices", f"Opération refusée : {exc}", "error")
+
+
 @router.post("/parametres/verrous/{lock_id}/deverrouiller")
 def deverrouiller_periode_web(
     lock_id: int,
@@ -2776,6 +2806,7 @@ def creer_article_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree une fiche article (compte de stock 3xxx, methode de valorisation)."""
     redirection = _societe_pdf(company)
@@ -2816,6 +2847,7 @@ def mouvement_stock_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre une entree ou une sortie valorisee (CMUP/FIFO) et son ecriture."""
     redirection = _societe_pdf(company)
@@ -2852,6 +2884,7 @@ def stock_final_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate le stock final et la variation (regime intermittent, 3111 / 6114)."""
     redirection = _societe_pdf(company)
@@ -2941,6 +2974,7 @@ def creer_dossier_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree le dossier de depot de l'exercice (date limite : cloture + 6 mois)."""
     redirection = _societe_pdf(company)
@@ -2985,6 +3019,7 @@ def generer_pieces_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Genere les pieces produites par l'application (etats, bordereau, rapport, PV).
 
@@ -3026,6 +3061,7 @@ def televerser_piece_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Televerse une piece PDF du dossier (controle 10 Mo du portail)."""
     redirection = _societe_pdf(company)
@@ -3062,6 +3098,7 @@ def supprimer_piece_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Retire une piece du dossier (fichier archive et ligne)."""
     redirection = _societe_pdf(company)
@@ -3090,6 +3127,7 @@ def changer_etat_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Fait evoluer le dossier dans les 7 etats du portail (transitions controlees)."""
     redirection = _societe_pdf(company)
@@ -3126,6 +3164,7 @@ def paiement_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre le paiement des taxes (delai de 3 jours des l'approbation)."""
     redirection = _societe_pdf(company)
@@ -3163,6 +3202,7 @@ def certificat_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Archive le certificat de depot signe (preuve legale, SHA-256 en base)."""
     redirection = _societe_pdf(company)
@@ -3197,6 +3237,7 @@ def amende_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Provisionne l'amende hors delai (dotation 6195 / provision 1515)."""
     redirection = _societe_pdf(company)
@@ -3372,6 +3413,7 @@ def creer_salarie_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree la fiche salarie et son premier element contractuel de remuneration."""
     redirection = _societe_pdf(company)
@@ -3418,6 +3460,7 @@ def preparer_paie_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Prepare (calcule) la paie de la periode demandee."""
     redirection = _societe_pdf(company)
@@ -3442,6 +3485,7 @@ def valider_paie_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Valide la paie : ecriture globale (equilibre controle) et bulletins figes."""
     redirection = _societe_pdf(company)
@@ -3470,6 +3514,7 @@ def payer_paie_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
+    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Regle le net a payer (virement 5141 ou caisse 5161)."""
     redirection = _societe_pdf(company)

@@ -16,8 +16,8 @@
     "taux_is_moteur": "17.5 % (bareme 2025 jusqu'a 300 000 DH)"
   },
   "oracle_2026": {
-    "total_debit": "2129380.00",
-    "total_credit": "2129380.00",
+    "total_debit": "2205280.00",
+    "total_credit": "2205280.00",
     "resultat_net": "79840.00",
     "total_actif": "441580.00",
     "total_passif_avec_resultat": "441580.00",
@@ -27,7 +27,8 @@
     "paie_61711": "172800.00",
     "resultat_avant_is": "99800.00",
     "banque_5141": "230500.00",
-    "_note_banque": "Solde demontre du scenario : 228200 (avant correction IS) + 2300 (paiement IS reduit). Cf+Banque=320700 impose par les postes (90000+25000+32880). La valeur 321780 du correctif impliquerait Cf2=-1080 : arithmetiquement incompatible avec Actif 468580."
+    "_note_banque": "Solde demontre du scenario : 228200 (avant correction IS) + 2300 (paiement IS reduit). Cf+Banque=320700 impose par les postes (90000+25000+32880). La valeur 321780 du correctif impliquerait Cf2=-1080 : arithmetiquement incompatible avec Actif 468580.",
+    "_note_r02_virement_1181": "Totaux 2026 recalcules (R02, CGNC 118/119) : 2129380.00 + 75900.00 (OD VIR-2026-1181 : D1191 / C1181, virement du resultat 2025 non affecte) = 2205280.00. Seuls les totaux debit/credit evoluent ; resultat, bilan, banque, TVA et stocks inchanges."
   },
   "immobilisations": {
     "IMM-001": {"valeur_origine": "60000.00", "service": "2025-01-10", "duree_ans": 5, "dotation_2025": "12000.00", "dotation_2026": "12000.00"},

@@ -99,6 +99,14 @@
           <td colspan="2">Total des charges</td>
           <td class="num">{{ cpc.total_charges | amount }}</td>
         </tr>
+        <tr>
+          <td colspan="2">Résultat avant impôt</td>
+          <td class="num">{{ cpc.resultat_avant_impot | amount }}</td>
+        </tr>
+        <tr>
+          <td colspan="2">Impôt sur les résultats (67)</td>
+          <td class="num">{{ cpc.impot_sur_resultats | amount }}</td>
+        </tr>
         <tr style="background:var(--grey-bg)">
           <td colspan="2"><strong>RÉSULTAT NET — {{ cpc.nature_resultat }}</strong></td>
           <td class="num"><strong>{{ cpc.resultat | amount }}</strong></td>
@@ -109,9 +117,33 @@
 </div>
 
 <div class="card">
+  <header><span>Comparatif avec l'exercice précédent</span></header>
+  <div class="body tight table-wrap">
+    {% if cpc.comparatif_n_1 %}
+    <table class="data">
+      <thead>
+        <tr><th>Élément</th><th class="num">N ({{ exercice }})</th><th class="num">N-1 ({{ cpc.comparatif_n_1.exercice }})</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Total des produits</td><td class="num">{{ cpc.total_produits | amount }}</td><td class="num">{{ cpc.comparatif_n_1.total_produits | amount }}</td></tr>
+        <tr><td>Total des charges</td><td class="num">{{ cpc.total_charges | amount }}</td><td class="num">{{ cpc.comparatif_n_1.total_charges | amount }}</td></tr>
+        <tr><td>Résultat avant impôt</td><td class="num">{{ cpc.resultat_avant_impot | amount }}</td><td class="num">{{ cpc.comparatif_n_1.resultat_avant_impot | amount }}</td></tr>
+        <tr><td>Impôt sur les résultats</td><td class="num">{{ cpc.impot_sur_resultats | amount }}</td><td class="num">{{ cpc.comparatif_n_1.impot_sur_resultats | amount }}</td></tr>
+        <tr style="background:var(--grey-bg)"><td><strong>Résultat net</strong></td><td class="num"><strong>{{ cpc.resultat | amount }}</strong></td><td class="num"><strong>{{ cpc.comparatif_n_1.resultat_net | amount }}</strong></td></tr>
+      </tbody>
+    </table>
+    {% else %}
+    <p class="field-help" style="margin:0">{{ cpc.mention_comparatif }}</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
   <div class="body">
     <p class="field-help" style="margin:0">
-      CPC simplifié établi à partir des classes 6 et 7 du PCGE.
+      CPC établi à partir des classes 6 et 7 du PCGE (consultation détaillée par
+      compte conservée), avec résultat avant impôt, impôt sur les résultats et
+      comparatif N-1.
       Le CPC officiel (modèle normal du CGNC, avec soldes de gestion et reclassements)
       doit être validé par l'expert-comptable avant dépôt de la liasse fiscale.
     </p>

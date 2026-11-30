@@ -11,6 +11,7 @@ Aucun code metier ne doit dependre du SGBD choisi.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -147,6 +148,21 @@ class Settings(BaseSettings):
     def greffe_racine(self) -> Path:
         """Racine de stockage des pieces du depot au greffe (P1.5)."""
         return self.greffe_dir or (self.media_dir / "greffe")
+
+    @property
+    def is_demo(self) -> bool:
+        """Vrai sur l'environnement DEMO / FORMATION uniquement (fail-closed).
+
+        Exige les deux marqueurs DEMO simultanes (`LACOMPTA_ENV=demo` et
+        `DEMO_INSTANCE_ID=lacompta-demo`, cf. `app/db/demo_seed.py`) : en
+        production (marqueurs absents), aucune mention DEMO n'est affichee.
+        Pilote le bandeau d'identification permanent et les mentions de
+        donnees fictives (LAC-DEMO-04, identite graphique).
+        """
+        return (
+            os.environ.get("LACOMPTA_ENV") == "demo"
+            and os.environ.get("DEMO_INSTANCE_ID") == "lacompta-demo"
+        )
 
     @property
     def is_sqlite(self) -> bool:

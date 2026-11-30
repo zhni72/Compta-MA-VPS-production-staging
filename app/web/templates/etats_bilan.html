@@ -17,23 +17,28 @@
   </div>
 </div>
 
-<div class="grid cols-3">
+<div class="grid cols-4">
   <div class="kpi">
-    <div class="label">Total de l'actif</div>
-    <div class="value">{{ bilan.total_actif | money }}</div>
-    <div class="hint">Classes 2, 3 et 5 (soldes débiteurs)</div>
+    <div class="label">Actif brut</div>
+    <div class="value">{{ bilan.total_actif_brut | money }}</div>
+    <div class="hint">Immobilisations, stocks, créances, trésorerie</div>
   </div>
   <div class="kpi">
-    <div class="label">Total du passif (hors résultat)</div>
-    <div class="value">{{ bilan.total_passif | money }}</div>
-    <div class="hint">Classes 1 et 4 (soldes créditeurs)</div>
+    <div class="label">Amortissements et provisions</div>
+    <div class="value">{{ bilan.total_deductions | money }}</div>
+    <div class="hint">Comptes 28, 29, 39, 49 et 59 (en déduction de l'actif)</div>
+  </div>
+  <div class="kpi">
+    <div class="label">Actif net</div>
+    <div class="value">{{ bilan.actif_net | money }}</div>
+    <div class="hint">Brut − amortissements et provisions</div>
   </div>
   <div class="kpi {{ 'positive' if bilan.equilibre else 'negative' }}">
     <div class="label">Contrôle d'équilibre</div>
     <div class="value" style="font-size:18px">
       {{ 'Bilan équilibré' if bilan.equilibre else 'Déséquilibré' }}
     </div>
-    <div class="hint">Actif = Passif + résultat de l'exercice ({{ bilan.resultat_exercice | amount }})</div>
+    <div class="hint">Actif net = passif + résultat ({{ bilan.resultat_exercice | amount }})</div>
   </div>
 </div>
 
@@ -65,44 +70,100 @@
   </form>
 
   <div class="body tight table-wrap">
+    <h3 style="margin:6px 0 8px">Actif — valeurs brutes</h3>
     <table class="data">
       <thead>
-        <tr>
-          <th>Compte</th><th>ACTIF</th><th class="num">Montant</th>
-          <th>Compte</th><th>PASSIF</th><th class="num">Montant</th>
-        </tr>
+        <tr><th>Poste</th><th>Libellé</th><th class="num">Montant</th></tr>
       </thead>
       <tbody>
-        {% set nb = [bilan.actif | length, bilan.passif | length] | max %}
-        {% for i in range(nb) %}
+        {% for poste in bilan.actif %}
+        <tr style="background:var(--grey-bg)">
+          <td class="code"><strong>{{ poste.racine }}</strong></td>
+          <td><strong>{{ poste.libelle }}</strong></td>
+          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+        </tr>
+        {% for c in poste.comptes %}
         <tr>
-          {% if i < bilan.actif | length %}
-          {% set a = bilan.actif[i] %}
-          <td class="code">{{ a.account_number }}</td>
-          <td>{{ a.label }}</td>
-          <td class="num">{{ a.montant | amount }}</td>
-          {% else %}<td></td><td></td><td></td>{% endif %}
-          {% if i < bilan.passif | length %}
-          {% set p = bilan.passif[i] %}
-          <td class="code">{{ p.account_number }}</td>
-          <td>{{ p.label }}</td>
-          <td class="num">{{ p.montant | amount }}</td>
-          {% else %}<td></td><td></td><td></td>{% endif %}
+          <td class="code">{{ c.compte }}</td>
+          <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
+          <td class="num">{{ c.solde | amount }}</td>
         </tr>
         {% endfor %}
+        {% else %}
+        <tr><td colspan="3" class="empty">Aucun mouvement sur la période.</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">TOTAL ACTIF BRUT</td>
+          <td class="num">{{ bilan.total_actif_brut | amount }}</td>
+        </tr>
+      </tfoot>
+    </table>
+
+    <h3 style="margin:18px 0 8px">Amortissements et provisions (en déduction de l'actif)</h3>
+    <table class="data">
+      <thead>
+        <tr><th>Poste</th><th>Libellé</th><th class="num">Montant</th></tr>
+      </thead>
+      <tbody>
+        {% for poste in bilan.deductions %}
         <tr style="background:var(--grey-bg)">
-          <td colspan="2"><strong>Résultat net de l'exercice
+          <td class="code"><strong>{{ poste.racine }}</strong></td>
+          <td><strong>{{ poste.libelle }}</strong></td>
+          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+        </tr>
+        {% for c in poste.comptes %}
+        <tr>
+          <td class="code">{{ c.compte }}</td>
+          <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
+          <td class="num">{{ c.solde | amount }}</td>
+        </tr>
+        {% endfor %}
+        {% else %}
+        <tr><td colspan="3" class="empty">Aucun amortissement ni provision sur la période.</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">TOTAL AMORTISSEMENTS ET PROVISIONS</td>
+          <td class="num">{{ bilan.total_deductions | amount }}</td>
+        </tr>
+      </tfoot>
+    </table>
+
+    <h3 style="margin:18px 0 8px">Passif</h3>
+    <table class="data">
+      <thead>
+        <tr><th>Poste</th><th>Libellé</th><th class="num">Montant</th></tr>
+      </thead>
+      <tbody>
+        {% for poste in bilan.passif %}
+        <tr style="background:var(--grey-bg)">
+          <td class="code"><strong>{{ poste.racine }}</strong></td>
+          <td><strong>{{ poste.libelle }}</strong></td>
+          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+        </tr>
+        {% for c in poste.comptes %}
+        <tr>
+          <td class="code">{{ c.compte }}</td>
+          <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
+          <td class="num">{{ c.solde | amount }}</td>
+        </tr>
+        {% endfor %}
+        {% else %}
+        <tr><td colspan="3" class="empty">Aucun mouvement sur la période.</td></tr>
+        {% endfor %}
+        <tr>
+          <td class="code"></td>
+          <td><strong>Résultat net de l'exercice
             ({{ 'bénéfice' if bilan.resultat_exercice >= 0 else 'perte' }})</strong></td>
-          <td class="num"></td>
-          <td colspan="2"></td>
           <td class="num"><strong>{{ bilan.resultat_exercice | amount }}</strong></td>
         </tr>
       </tbody>
       <tfoot>
         <tr>
-          <td colspan="2">TOTAL ACTIF</td>
-          <td class="num">{{ bilan.total_actif | amount }}</td>
-          <td colspan="2">TOTAL PASSIF</td>
+          <td colspan="2">TOTAL PASSIF + RÉSULTAT</td>
           <td class="num">{{ bilan.total_passif_avec_resultat | amount }}</td>
         </tr>
       </tfoot>
@@ -111,7 +172,7 @@
 </div>
 
 <div class="card">
-  <header><span>Classes du CGNC utilisées</span></header>
+  <header><span>Présentation CGNC et réconciliation</span></header>
   <div class="body">
     <ul style="margin:0; padding-left:18px; font-size:13.5px; line-height:1.8">
       {% for classe, libelle in cgnc.items() %}
@@ -119,10 +180,11 @@
       {% endfor %}
     </ul>
     <p class="field-help" style="margin-top:10px">
-      Bilan simplifié : actif (classes 2, 3, 5) et passif (classes 1, 4) avec le résultat
-      porté au passif. Le bilan officiel du modèle normal du CGNC (actif immobilisé,
-      actif circulant, trésorerie, capitaux propres, dettes) doit être validé par
-      l'expert-comptable avant dépôt.
+      Présentation du modèle normal du CGNC : actif brut, amortissements et
+      provisions (comptes 28, 29, 39, 49, 59) en déduction de l'actif, actif net au
+      bilan. Le bilan officiel doit être validé par l'expert-comptable avant dépôt.
+      Les montants sont identiques au Bilan PDF, au centime
+      ({{ 'cohérence vérifiée' if bilan.coherent_avec_ecran else 'écart à expliquer' }}).
     </p>
   </div>
 </div>

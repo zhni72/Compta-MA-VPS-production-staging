@@ -14,6 +14,7 @@
     Dossier : <strong>{{ company.name if company else "aucun" }}</strong>
     {% if company and company.ice %}· ICE {{ company.ice }}{% endif %}
     {% if company %}· <span class="badge badge-blue">TVA {{ company.vat_regime }}</span>{% endif %}
+    {% if is_demo %}· <span class="badge badge-orange">Données fictives — formation</span>{% endif %}
   </div>
   <div class="spacer"></div>
   <div class="user">
@@ -25,6 +26,9 @@
     {% endif %}
   </div>
 </header>
+{% if is_demo %}
+<div class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : sociétés et données fictives, sans valeur comptable ni fiscale.</div>
+{% endif %}
 
 <div class="layout">
   <nav class="sidebar" id="main-nav" aria-label="Navigation principale">
@@ -55,6 +59,7 @@
       <a href="/etats/cpc" class="{{ 'active' if active == 'cpc' }}"><span class="ico">📈</span>CPC</a>
       <a href="/etats/esg" class="{{ 'active' if active == 'esg' }}"><span class="ico">📊</span>ESG</a>
       <a href="/etats/etic" class="{{ 'active' if active == 'etic' }}"><span class="ico">🗒</span>ETIC</a>
+      <a href="/etats/financement" class="{{ 'active' if active == 'financement' }}"><span class="ico">💹</span>Financement</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-immobilisations">Immobilisations<span class="caret" aria-hidden="true">▾</span></button>
