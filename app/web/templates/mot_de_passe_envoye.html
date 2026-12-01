@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>E-mail envoyé — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Vérifiez votre messagerie</p>
+    </header>
+    <div class="body">
+      <div class="alert alert-success">Si un compte existe pour cette adresse, un lien de réinitialisation vient de lui être envoyé (30 minutes, usage unique).</div>
+      <p><a class="btn" href="/connexion">Retour à la connexion</a></p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -33,6 +33,7 @@
 </div>
 
 <form method="post" action="/parametres/societe">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="card">
     <header><span>Identification légale (mentions obligatoires des factures)</span></header>
     <div class="body">

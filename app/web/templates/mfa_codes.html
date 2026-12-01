@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Codes de secours</h1>
+    <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité</div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Conservez ces codes — affichés une seule fois</span></header>
+  <div class="body">
+    <div class="alert alert-warning">Notez ces {{ codes | length }} codes dans votre gestionnaire de mots de passe. Chacun est à usage unique et ne sera plus jamais affiché.</div>
+    <table class="data">
+      <tbody>
+        {% for c in codes %}
+        <tr><td class="code">{{ c }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="/">J'ai conservé mes codes — continuer</a>
+  </div>
+</div>
+{% endblock %}

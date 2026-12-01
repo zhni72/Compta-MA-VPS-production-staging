@@ -11,6 +11,7 @@
   <div class="actions">
     <a class="btn" href="/parametres/exercices">Exercices</a>
     <a class="btn" href="/parametres/societe">Fiche société</a>
+    <a class="btn" href="/admin/demandes">Demandes d'accès</a>
   </div>
 </div>
 
@@ -19,7 +20,7 @@
   <div class="body tight table-wrap">
     <table class="data">
       <thead>
-        <tr><th>ID</th><th>Nom</th><th>E-mail</th><th>Rôles</th><th class="center">Actif</th><th class="center">Super-admin</th></tr>
+        <tr><th>ID</th><th>Nom</th><th>E-mail</th><th>Rôles</th><th class="center">Statut</th><th class="center">MFA</th><th>Expire le</th><th>Actions</th></tr>
       </thead>
       <tbody>
         {% for u in utilisateurs %}
@@ -32,8 +33,41 @@
             <span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(code, code) }}</span>
             {% endfor %}
           </td>
-          <td class="center">{{ 'Oui' if u.is_active else 'Non' }}</td>
-          <td class="center">{{ 'Oui' if u.is_superadmin else '—' }}</td>
+          <td class="center">{{ statuts.get(u.status or 'actif', u.status) }}</td>
+          <td class="center">{{ 'Oui' if u.id in mfa_actifs else 'Non' }}</td>
+          <td>{{ u.expires_at.strftime('%d/%m/%Y') if u.expires_at else '—' }}</td>
+          <td style="white-space:normal; min-width:260px">
+            {% if u.id != user.id %}
+            {% if u.status == 'suspendu' or not u.is_active %}
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/activer" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-small btn-success">Activer</button>
+            </form>
+            {% else %}
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/suspendre" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-small">Suspendre</button>
+            </form>
+            {% endif %}
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/prolonger" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="jours" value="30">
+              <button type="submit" class="btn btn-small" title="Prolonger de 30 jours">+30 j</button>
+            </form>
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/revoquer-sessions" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-small" title="Fermer toutes ses sessions">Sessions</button>
+            </form>
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline"
+                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Ses sessions seront fermées.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px">
+              <button type="submit" class="btn btn-small btn-danger">Reset MFA</button>
+            </form>
+            {% else %}
+            <span class="field-help">Votre compte</span>
+            {% endif %}
+          </td>
         </tr>
         {% endfor %}
       </tbody>
@@ -45,6 +79,7 @@
   <div class="card">
     <header><span>Créer un utilisateur</span></header>
     <form method="post" action="/parametres/utilisateurs">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
         <div class="form-grid cols-2">
           <div>
@@ -58,10 +93,15 @@
           </div>
         </div>
         <div style="margin-top:12px">
-          <label for="password" class="required">Mot de passe (8 caractères minimum)</label>
-          <input type="password" id="password" name="password" required minlength="8"
+          <label for="password" class="required">Mot de passe (15 caractères minimum — phrase de passe recommandée)</label>
+          <input type="password" id="password" name="password" required minlength="15"
                  autocomplete="new-password">
           <div class="field-help">Hachage Argon2id : aucun mot de passe n'est stocké en clair.</div>
+        </div>
+        <div style="margin-top:12px">
+          <label for="reauth_password">Votre mot de passe (obligatoire pour attribuer ADMIN)</label>
+          <input type="password" id="reauth_password" name="reauth_password"
+                 autocomplete="current-password" placeholder="Confirmation pour ADMIN">
         </div>
         <div style="margin-top:12px">
           <label>Rôles (RBAC)</label>

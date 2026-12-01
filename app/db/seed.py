@@ -187,11 +187,26 @@ def bootstrap(
     company_name: str = "Societe Demo",
     year: int | None = None,
     admin_email: str = "admin@compta.ma",
-    admin_password: str = "Admin@2026",
+    admin_password: str | None = None,
     ice: str | None = None,
     vat_regime: str = "trimestriel",
 ) -> dict:
-    """Amorcage complet : referentiels + societe + administrateur."""
+    """Amorcage complet : referentiels + societe + administrateur.
+
+    LAC-IAM-01 (R-03) : aucun mot de passe par défaut — le secret admin est
+    EXIGÉ explicitement et contrôlé par la politique NIST (aucun stockage
+    en clair, message d'erreur sans écho du secret).
+    """
+    from app.core.password_policy import validate_new_password
+
+    if not admin_password:
+        raise ValueError(
+            "Mot de passe administrateur requis : fournissez --password "
+            "(aucune valeur par défaut, voir README)."
+        )
+    rejets = validate_new_password(admin_password, email=admin_email)
+    if rejets:
+        raise ValueError("Mot de passe administrateur refusé : " + " ".join(rejets))
     plan = load_plan_comptable(db)
     rates = seed_vat_rates(db)
     roles = seed_roles(db)
@@ -224,7 +239,11 @@ def main() -> None:
     parser.add_argument("--ice", default=None, help="ICE de la societe")
     parser.add_argument("--year", type=int, default=None, help="exercice comptable")
     parser.add_argument("--email", default="admin@compta.ma", help="email admin")
-    parser.add_argument("--password", default="Admin@2026", help="mot de passe admin")
+    parser.add_argument(
+        "--password",
+        default=None,
+        help="mot de passe admin (OBLIGATOIRE, 15 caracteres minimum, aucun defaut)",
+    )
     parser.add_argument("--plan", default=None, help="CSV du plan comptable a importer")
     args = parser.parse_args()
 

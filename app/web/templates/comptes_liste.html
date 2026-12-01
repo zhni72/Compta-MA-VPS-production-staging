@@ -77,6 +77,7 @@
 <div class="card">
   <header><span>Créer un compte (divisionnaire ou sous-compte)</span></header>
   <form method="post" action="/comptes/nouveau">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="body">
       <div class="form-grid cols-3">
         <div>

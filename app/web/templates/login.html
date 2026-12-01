@@ -20,6 +20,7 @@
       {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
       <form method="post" action="/connexion">
         <input type="hidden" name="next" value="{{ next_url or '/' }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
           <label for="email" class="required">Adresse e-mail</label>
           <input type="email" id="email" name="email" value="{{ email or '' }}"
@@ -32,6 +33,10 @@
         </div>
         <button type="submit" class="btn btn-primary">Se connecter</button>
       </form>
+      <p style="margin-top:12px"><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a></p>
+      {% if is_demo or live_signup_enabled %}
+      <p><a href="/demande-acces" class="btn">Demander un accès DEMO</a></p>
+      {% endif %}
     </div>
     <footer>
       Comptabilité marocaine (CGNC) — contactez votre administrateur pour obtenir un accès.

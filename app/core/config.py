@@ -132,6 +132,41 @@ class Settings(BaseSettings):
     e_invoice_api_key: str | None = None
     e_invoice_dry_run: bool = True
 
+    # --- Identites et acces (LAC-IAM-01) : durées et politiques ----------------
+    # Choix OPÉRATIONNELS centralisés (§8 de la mission), modifiables par
+    # environnement. Ce ne sont pas des durées imposées par OWASP ou NIST.
+    demo_prospect_days: int = 7  # compte prospect DEMO (lecture seule partagée)
+    formation_days: int = 30  # compte formation DEMO (dossiers fictifs)
+    invitation_hours: int = 24  # validité d'une invitation / vérification e-mail
+    password_reset_minutes: int = 30  # validité d'un lien de récupération
+    demo_session_minutes: int = 120  # expiration ABSOLUE des sessions DEMO
+    privileged_idle_minutes: int = 15  # expiration par INACTIVITÉ (privilégiés)
+    mfa_required_privileged: bool = True  # TOTP obligatoire (ADMIN/SUPERADMIN/EXPERT)
+    # Parcours public LIVE (demande de compte client) : préparé mais DÉSACTIVÉ
+    # par défaut. DEMO dispose de son propre parcours (toujours actif en démo).
+    live_signup_enabled: bool = False
+    # Clé Fernet (44 car., urlsafe base64) CHIFFRANT les secrets TOTP au repos.
+    # DISTINCTE de SECRET_KEY, hors dépôt, requise en production/exposition.
+    # Générer : python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
+    mfa_encryption_key: str | None = None
+
+    # --- Messagerie transactionnelle (LAC-IAM-01 §7) ---------------------------
+    # Simulation par défaut (dev/test : aucun envoi réel, outbox consultable).
+    # DEMO/LIVE : identifiants DISTINCTS par environnement, fournis au déploiement.
+    mail_simulation: bool = True
+    mail_from: str = "noreply@lacompta.ma"
+    smtp_host: str | None = None
+    smtp_port: int = 587  # soumission (RFC 6409, STARTTLS) par défaut
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_use_tls: bool = True  # TLS obligatoire (RFC 8314) ; false interdit sauf boucle locale documentée
+    smtp_timeout_seconds: int = 15
+    smtp_max_retries: int = 3  # reprises bornées (outbox)
+    mail_max_per_hour: int = 100  # limitation de volume par instance
+    # URL publique APPROUVÉE (ex. https://demo.lacompta.ma) : seule source des
+    # liens e-mail. Jamais l'en-tête Host. Requise en production/exposition.
+    public_base_url: str | None = None
+
     @property
     def liasse_racine(self) -> Path:
         """Dossier des referentiels de la liasse fiscale (P2.1)."""
@@ -178,7 +213,8 @@ class Settings(BaseSettings):
         """Refuse une configuration dangereuse lorsque `environment == 'production'`.
 
         Les valeurs par defaut de developpement ne sont jamais rejetees : ce
-        controle ne s'active qu'en production.
+        controle ne s'active qu'en production. Les contrôles IAM marqués DEMO
+        s'appliquent aussi sur l'environnement d'exposition (`is_demo`).
         """
         if self.environment != "production":
             return self
@@ -198,10 +234,52 @@ class Settings(BaseSettings):
                 f"SECRET_KEY doit comporter au moins {MIN_SECRET_KEY_LENGTH} "
                 "caracteres."
             )
+        if self.mfa_required_privileged and not self.mfa_encryption_key:
+            problemes.append(
+                "MFA_ENCRYPTION_KEY est requise (chiffrement des secrets TOTP, "
+                "clé distincte de SECRET_KEY, hors dépôt)."
+            )
+        if not self.mail_simulation:
+            for champ in ("smtp_host", "smtp_username", "smtp_password", "public_base_url"):
+                if not getattr(self, champ):
+                    problemes.append(
+                        f"{champ} est requis quand MAIL_SIMULATION=false."
+                    )
+            if not self.smtp_use_tls:
+                problemes.append(
+                    "SMTP_USE_TLS=false est interdit en production (RFC 8314)."
+                )
+        if self.public_base_url and not self.public_base_url.startswith("https://"):
+            problemes.append("PUBLIC_BASE_URL doit commencer par https:// en production.")
         if problemes:
             raise ValueError(
                 "Configuration de production invalide : " + " ".join(problemes)
             )
+        return self
+
+    @model_validator(mode="after")
+    def _valider_configuration_demo(self) -> Settings:
+        """Garde-fous IAM sur DEMO exposée (clé MFA distincte, base publique).
+
+        Actif uniquement quand les deux marqueurs DEMO sont présents : un
+        oubli de clé MFA ou d'URL publique bloque le démarrage plutôt que de
+        dégrader silencieusement la sécurité (fail-closed).
+        """
+        if not self.is_demo:
+            return self
+        problemes: list[str] = []
+        if self.mfa_required_privileged and not self.mfa_encryption_key:
+            problemes.append(
+                "MFA_ENCRYPTION_KEY est requise sur DEMO (TOTP obligatoire)."
+            )
+        if not self.mail_simulation and not self.public_base_url:
+            problemes.append(
+                "PUBLIC_BASE_URL est requise sur DEMO quand MAIL_SIMULATION=false."
+            )
+        if self.public_base_url and not self.public_base_url.startswith("https://"):
+            problemes.append("PUBLIC_BASE_URL doit commencer par https:// sur DEMO.")
+        if problemes:
+            raise ValueError("Configuration DEMO invalide : " + " ".join(problemes))
         return self
 
 

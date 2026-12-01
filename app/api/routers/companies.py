@@ -19,8 +19,25 @@ router = APIRouter(prefix="/companies", tags=["societes"])
 
 @router.get("", response_model=list[CompanyRead], summary="Lister les societes")
 def list_companies(
-    db: Session = Depends(get_db), _: User = Depends(get_current_user)
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[Company]:
+    # LAC-DEMO-06 : un utilisateur affecté ne liste que ses dossiers.
+    # LAC-IAM-01 (E) : en exposition, sans affectation = liste vide.
+    from app.core.config import settings
+
+    assigned = set(user.company_ids or set())
+    if not user.is_superadmin and assigned:
+        return list(
+            db.execute(
+                select(Company).where(Company.id.in_(assigned)).order_by(Company.id)
+            ).scalars()
+        )
+    if (
+        not user.is_superadmin
+        and not assigned
+        and (settings.is_demo or settings.environment == "production")
+    ):
+        return []
     return list(db.execute(select(Company).order_by(Company.id)).scalars())
 
 
@@ -48,10 +65,31 @@ def add_company(
     return company
 
 
+def _exiger_dossier(user: User, company_id: int) -> None:
+    """Refuse l'accès direct à un dossier non affecté (IDOR, fail-closed)."""
+    from app.core.config import settings
+
+    assigned = set(user.company_ids or set())
+    if user.is_superadmin:
+        return
+    if assigned and company_id not in assigned:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accès refusé : dossier non affecté à cet utilisateur",
+        )
+    # LAC-IAM-01 (E) : en exposition, sans affectation = aucun dossier direct.
+    if not assigned and (settings.is_demo or settings.environment == "production"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accès refusé : aucun dossier affecté à cet utilisateur",
+        )
+
+
 @router.get("/{company_id}", response_model=CompanyRead, summary="Detail d'une societe")
 def get_company(
-    company_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)
+    company_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> Company:
+    _exiger_dossier(user, company_id)
     company = db.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Societe introuvable")
@@ -64,8 +102,9 @@ def get_company(
     summary="Exercices d'une societe",
 )
 def list_fiscal_years(
-    company_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)
+    company_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[FiscalYear]:
+    _exiger_dossier(user, company_id)
     return list(
         db.execute(
             select(FiscalYear)

@@ -1084,6 +1084,14 @@ def seed_demo(
     )
     stats_2026 = _seed_exercice_2026(db, refs, admin_id)
     paie = _seed_dossier_paie(db, admin_id)
+    # LAC-DEMO-06 : les 5 comptes formation sont affectés aux DEUX dossiers
+    # fictifs (principal + paie), pour rester compatibles avec l'isolation par
+    # dossier sans perdre l'accès pédagogique au dossier paie.
+    paie_company = db.get(Company, paie["company_id"])
+    if paie_company is not None:
+        for utilisateur in users:
+            if paie_company not in utilisateur.companies:
+                utilisateur.companies.append(paie_company)
     db.flush()
     log_action(
         db, action="DEMO_SEED_COMPLETED", entity="Company", entity_id=company.id,

@@ -41,10 +41,12 @@
             {% if e.status == 'open' %}
             <form method="post" action="/parametres/exercices/{{ e.year }}/closed" style="display:inline"
                   onsubmit="return confirm('Clôturer l''exercice {{ e.year }} ? Le bilan doit être équilibré : les à-nouveaux de {{ e.year + 1 }} seront générés.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button class="btn btn-small" type="submit">Clôturer</button>
             </form>
             <form method="post" action="/parametres/exercices/{{ e.year }}/locked" style="display:inline"
                   onsubmit="return confirm('Verrouiller l''exercice {{ e.year }} ? Opération définitive (motif tracé).');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="motif" placeholder="Motif (obligatoire)" required
                      minlength="10" style="width:170px">
               <button class="btn btn-small btn-danger" type="submit">Verrouiller</button>
@@ -52,6 +54,7 @@
             {% else %}
             <form method="post" action="/parametres/exercices/{{ e.year }}/open" style="display:inline"
                   onsubmit="return confirm('Réouvrir l''exercice {{ e.year }} ? Motif obligatoire, opération tracée ; les à-nouveaux de {{ e.year + 1 }} devront être régénérés.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="motif" placeholder="Motif (obligatoire, ≥ 10 car.)" required
                      minlength="10" style="width:190px">
               <label style="font-size:12px; white-space:nowrap">
@@ -66,9 +69,11 @@
             {% if e.status == 'open' %}
             <form method="post" action="/parametres/exercices/{{ e.year }}/cloturer" style="display:inline"
                   onsubmit="return confirm('Clôturer l''exercice {{ e.year }} et générer les écritures d''à-nouveaux de {{ e.year + 1 }} ?');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small">Clôturer + à-nouveaux</button>
             </form>
             <form method="post" action="/parametres/exercices/{{ e.year }}/verrouiller" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="periode" placeholder="Mois (1-12)" style="width:90px">
               <input type="text" name="motif" placeholder="Motif du verrou" style="width:140px">
               <button type="submit" class="btn btn-small">Verrouiller</button>
@@ -88,6 +93,7 @@
   <div class="card">
     <header><span>Ouvrir un nouvel exercice</span></header>
     <form method="post" action="/parametres/exercices/nouveau">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
         <label for="year" class="required">Année de l'exercice</label>
         <input type="number" id="year" name="year" min="2000" max="2100"

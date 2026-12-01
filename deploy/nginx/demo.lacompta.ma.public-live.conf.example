@@ -1,0 +1,150 @@
+# ============================================================
+# DEMO PUBLIC LIVE — Exemple de vhost Nginx cible (à adapter)
+# Domaine : demo.lacompta.ma — App : 127.0.0.1:8001
+# ============================================================
+# STATUT : exemple à adapter sur le VPS. La configuration exacte du VPS
+# n'est pas disponible localement : NE PAS appliquer tel quel sans avoir
+# relevé la conf actuelle (voir PUBLIC-LIVE-PATCH.md, préconditions).
+# Compatibilité : directives stables Nginx >= 1.18 (docs officielles Nginx).
+# Le vhost PROD (app.lacompta.ma) est strictement hors périmètre : ne pas
+# le modifier.
+#
+# Principes :
+# - Suppression de la restriction par IP fixe (allow <IP> ; deny all).
+# - HTTPS obligatoire, HTTP -> HTTPS, ACME préservé.
+# - Limitation floods côté Nginx + politique stricte côté applicatif
+#   (5 échecs/15min/compte, 20 tentatives/15min/IP, voir app/core/rate_limit.py).
+# - IP cliente transmise sans vulnérabilité d'injection ($proxy_add_x_forwarded_for).
+# - HSTS posé ici (l'app voit du HTTP depuis Nginx et ne peut pas le poser).
+# - Autres en-têtes (CSP, X-Frame-Options, ...) posés par l'application
+#   (voir app/main.py) : ne pas les dupliquer ici pour éviter les doublons.
+
+upstream app_demo {
+    server 127.0.0.1:8001 max_fails=3 fail_timeout=30s;
+    keepalive 16;
+}
+
+# Barrières anti-flood partagées (complètent la politique applicative).
+limit_req_zone $binary_remote_addr zone=demo_login:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=demo_general:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=demo_conn:10m;
+limit_req_log_level warn;
+limit_req_status 429;
+limit_conn_log_level warn;
+limit_conn_status 429;
+
+# --- HTTP : ACME + redirection HTTPS -------------------------------------
+server {
+    listen 80;
+    listen [::]:80;
+    server_name demo.lacompta.ma;
+
+    # Renouvellement ACME : REPRENDRE le bloc existant (webroot ou proxy
+    # certbot) depuis la conf actuelle. Exemple fréquent (à vérifier) :
+    # location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    location /.well-known/acme-challenge/ {
+        # >>> REPRENDRE le traitement ACME actuel du VPS (ne pas inventer) <<<
+        return 404; # placeholder : remplacer par le bloc actuel
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+
+    access_log /var/log/nginx/demo.lacompta.ma.access.log combined;
+    error_log /var/log/nginx/demo.lacompta.ma.error.log warn;
+}
+
+# --- HTTPS public ----------------------------------------------------------
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name demo.lacompta.ma;
+
+    # Certificats : REPRENDRE les lignes actuelles (chemins certbot réels).
+    # ssl_certificate /etc/letsencrypt/live/demo.lacompta.ma/fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/demo.lacompta.ma/privkey.pem;
+    # >>> REPRENDRE depuis la conf actuelle <<<
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    # Ciphers : reprendre la liste actuelle si durcie, sinon défaut Nginx.
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    # HSTS (6 mois minimum, preload optionnel après validation).
+    add_header Strict-Transport-Security "max-age=15768000; includeSubDomains" always;
+
+    # Corps de requête : pièces greffe jusqu'à ~10 Mo (voir app/services).
+    client_max_body_size 12m;
+
+    # Connexions simultanées par IP (protection ressources partagées avec PROD).
+    limit_conn demo_conn 20;
+
+    # En-têtes proxy sûrs : $remote_addr est l'IP observée par Nginx ; l'app
+    # ne fait confiance à X-Forwarded-For que depuis le loopback (voir
+    # app/core/rate_limit.py :: get_client_ip). Ne JAMAIS utiliser
+    # "proxy_set_header X-Forwarded-For $http_x_forwarded_for;" seul.
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 60s;
+    proxy_send_timeout 60s;
+
+    # Documentation technique : refus redondant (l'app répond déjà 404 en DEMO).
+    location ~ ^/(docs|redoc|openapi\.json)(/.*)?$ {
+        access_log /var/log/nginx/demo.lacompta.ma.access.log combined;
+        return 404;
+    }
+
+    # Connexions et second facteur : limitation ciblée (+ politiques
+    # applicatives par compte : 5/15 min login, 10/15 min TOTP).
+    location = /connexion {
+        limit_req zone=demo_login burst=5 nodelay;
+        proxy_pass http://app_demo;
+    }
+    location = /api/auth/token {
+        limit_req zone=demo_login burst=5 nodelay;
+        proxy_pass http://app_demo;
+    }
+    location = /mfa/verifier {
+        limit_req zone=demo_login burst=5 nodelay;
+        proxy_pass http://app_demo;
+    }
+    location = /api/auth/mfa/verify {
+        limit_req zone=demo_login burst=5 nodelay;
+        proxy_pass http://app_demo;
+    }
+    location = /api/auth/mfa/recover {
+        limit_req zone=demo_login burst=5 nodelay;
+        proxy_pass http://app_demo;
+    }
+
+    # Sonde : publique minimale (Docker utilise l'accès direct 127.0.0.1:8001,
+    # ce bloc ne sert qu'à la supervision externe éventuelle).
+    location = /health {
+        limit_req zone=demo_general burst=20 nodelay;
+        proxy_pass http://app_demo;
+    }
+
+    # Fichiers statiques : cache navigateur court (contenu versionné par déploiement).
+    location /static/ {
+        limit_req zone=demo_general burst=40 nodelay;
+        proxy_pass http://app_demo;
+        expires 1h;
+        add_header Cache-Control "public, max-age=3600" always;
+    }
+
+    # Application (page de connexion incluse, sans restriction IP).
+    location / {
+        limit_req zone=demo_general burst=40 nodelay;
+        proxy_pass http://app_demo;
+    }
+
+    access_log /var/log/nginx/demo.lacompta.ma.access.log combined;
+    error_log /var/log/nginx/demo.lacompta.ma.error.log warn;
+}

@@ -82,6 +82,19 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # Cycle de vie IAM (LAC-IAM-01, additif, valeurs préservant l'existant) :
+    # comptes historiques = `actif`, sans expiration, e-mail considéré acquis
+    # (vérification exigée uniquement pour les comptes issus d'une demande).
+    status: Mapped[str] = mapped_column(String(20), default="actif")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # `use_alter=True` : brise le cycle users <-> account_requests pour le tri
+    # CREATE/DROP (recommandation SQLAlchemy ; contrainte complète sur PG via
+    # la migration, ignorée sur SQLite qui ne supporte pas ALTER).
+    created_via_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("account_requests.id", ondelete="SET NULL", use_alter=True)
+    )
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     roles: Mapped[list[Role]] = relationship(secondary=user_roles, lazy="selectin")
     companies: Mapped[list[Company]] = relationship(

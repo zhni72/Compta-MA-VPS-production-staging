@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block page_title %}{{ title }}{% endblock %} — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
+  {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 </head>
 <body>
 <header class="topbar">
@@ -22,7 +23,10 @@
       <span>{{ user.full_name }}</span>
       {% set codes = user.role_codes | list %}
       {% if codes %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes[0], codes[0]) }}</span>{% endif %}
-      <a href="/deconnexion" title="Fermer la session">Déconnexion</a>
+      <form method="post" action="/deconnexion" class="logout-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout-btn" title="Fermer la session">Déconnexion</button>
+      </form>
     {% endif %}
   </div>
 </header>
@@ -120,7 +124,7 @@
       <a href="/parametres/journaux" class="{{ 'active' if active == 'journaux' }}"><span class="ico">📓</span>Journaux</a>
       <a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}"><span class="ico">🔑</span>Utilisateurs &amp; rôles</a>
       <a href="/parametres/referentiels" class="{{ 'active' if active == 'referentiels' }}"><span class="ico">📐</span>Référentiels fiscaux</a>
-      <a href="/docs" target="_blank"><span class="ico">🔗</span>API technique (avancé)</a>
+      {% if docs_enabled %}<a href="/docs" target="_blank"><span class="ico">🔗</span>API technique (avancé)</a>{% endif %}
     </div>
   </nav>
   <button type="button" class="nav-backdrop" aria-label="Fermer le menu de navigation"></button>

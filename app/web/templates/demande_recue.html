@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demande reçue — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      {% if verifiee %}
+      <p>E-mail vérifié — demande en cours de validation</p>
+      {% else %}
+      <p>Demande envoyée — vérifiez votre e-mail</p>
+      {% endif %}
+    </header>
+    <div class="body">
+      {% if verifiee %}
+      <div class="alert alert-success">Votre adresse est vérifiée. L'administrateur va examiner votre demande ; vous recevrez une invitation en cas d'approbation.</div>
+      {% else %}
+      <div class="alert alert-success">Un e-mail de vérification vient de vous être envoyé (valable 24 heures). Cliquez sur son lien pour transmettre votre demande à l'administrateur.</div>
+      {% endif %}
+      <p><a class="btn" href="/connexion">Retour à la connexion</a></p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

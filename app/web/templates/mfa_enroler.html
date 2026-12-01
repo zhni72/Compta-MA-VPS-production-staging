@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Activer la double authentification</h1>
+    <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité &middot; Second facteur (TOTP)</div>
+  </div>
+</div>
+
+<div class="grid cols-2">
+  <div class="card">
+    <header><span>1 — Scannez le QR code</span></header>
+    <div class="body">
+      <p>Ouvrez votre application d'authentification (Google/Microsoft Authenticator, 1Password, Bitwarden…) et scannez :</p>
+      <p style="text-align:center"><img src="{{ qr_data_uri }}" alt="QR code TOTP" width="220" height="220"></p>
+      <p class="field-help">Ou <a href="/mfa/qr.png" target="_blank">ouvrez le QR en grand</a>.</p>
+    </div>
+  </div>
+  <div class="card">
+    <header><span>2 — Ou saisissez le secret</span></header>
+    <div class="body">
+      <p class="code" style="word-break:break-all">{{ secret_manuel }}</p>
+      <p class="field-help">Conservez ce secret comme un mot de passe. Type : TOTP-SHA1, 6 chiffres, 30 secondes.</p>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>3 — Confirmez avec le premier code</span></header>
+  <form method="post" action="/mfa/enroler/confirmer">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="body">
+      <label for="code" class="required">Code à 6 chiffres affiché par l'application</label>
+      <input type="text" id="code" name="code" required inputmode="numeric" pattern="[0-9 ]{6,9}"
+             maxlength="9" autocomplete="one-time-code" style="max-width:220px" placeholder="123 456">
+      <p class="field-help">Vérifiez l'heure de votre téléphone en cas d'échec (tolérance ±30 s).</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Activer le second facteur</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

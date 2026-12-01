@@ -15,6 +15,7 @@
 </div>
 
 <form method="post" action="/factures/nouvelle" id="form-facture">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="invoice_type" value="{{ type_facture }}">
 
   <div class="card">

@@ -38,7 +38,20 @@ from app.api.routers import (
 from app.core.config import settings
 from app.web import routes as web
 from app.web import ecrans_lecture as web_lecture
-from app.web.deps import STATIC_DIR, NotAuthenticated, NotAuthorized, render
+from app.web import mfa as web_mfa
+from app.web import demandes as web_demandes
+from app.web.deps import (
+    MFA_PENDING_COOKIE,
+    SESSION_COOKIE,
+    STATIC_DIR,
+    MustEnroll,
+    NotAuthenticated,
+    NotAuthorized,
+    docs_enabled,
+    is_safe_origin,
+    render,
+    valid_csrf,
+)
 
 DESCRIPTION = """
 Application de comptabilite marocaine (CGNC / PCGE) inspiree des logiciels de type Sage.
@@ -58,15 +71,63 @@ verrouilles et piste d'audit sont en place ; le passage de SQLite (mono-poste) a
 PostgreSQL (serveur) se fait par la seule variable `DATABASE_URL`.
 """
 
+# Documentation OpenAPI désactivée en exposition publique (LAC-DEMO-06, §D) :
+# /docs, /redoc et /openapi.json n'existent pas en production ni sur DEMO.
+_DOCS_OFF = not docs_enabled()
+
 app = FastAPI(
     title=settings.app_name,
     version="0.2.0",
     description=DESCRIPTION,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if _DOCS_OFF else "/docs",
+    redoc_url=None if _DOCS_OFF else "/redoc",
+    openapi_url=None if _DOCS_OFF else "/openapi.json",
 )
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# --- En-têtes de sécurité + garde docs + anti-CSRF Origin (LAC-DEMO-06) --------
+_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+)
+_DOC_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+@app.middleware("http")
+async def _securite_publique(request: Request, call_next):
+    """Garde dynamique exposition publique (docs + CSRF Origin + en-têtes)."""
+    path = request.url.path or "/"
+    # 1) Documentation technique : 404 hors dev/test (défense en profondeur,
+    #    dynamique pour rester testable ; la désactivation statique ci-dessus
+    #    s'applique aussi au démarrage en production / DEMO).
+    if path in _DOC_PATHS or path.startswith("/docs/"):
+        if not docs_enabled():
+            return HTMLResponse("Not Found", status_code=404)
+    # 2) Anti-CSRF sur la surface web non-API (les clients API portent un
+    #    Bearer explicite et ne sont pas concernés) : Origin/Referer en défense
+    #    complémentaire + jeton signé lié à la session dès qu'un cookie
+    #    d'authentification ambiante est présent (formulaires publics sans
+    #    session : contrôle Origin uniquement, sans preuve exigible).
+    if request.method in _UNSAFE_METHODS and not path.startswith("/api/"):
+        if not is_safe_origin(request):
+            return HTMLResponse("Origine de la requête refusée (CSRF).", status_code=403)
+        if request.cookies.get(SESSION_COOKIE) or request.cookies.get(MFA_PENDING_COOKIE):
+            if not await valid_csrf(request):
+                return HTMLResponse(
+                    "Jeton CSRF manquant ou invalide.", status_code=403
+                )
+    response = await call_next(request)
+    # 3) En-têtes de sécurité (OWASP Secure Headers ; HSTS posé par Nginx en HTTPS).
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    response.headers.setdefault("Content-Security-Policy", _CSP)
+    return response
 
 
 @app.exception_handler(NotAuthenticated)
@@ -76,6 +137,14 @@ async def _rediriger_vers_connexion(
     """Session absente ou expiree : retour a l'ecran de connexion."""
     destination = quote(request.url.path, safe="/")
     return RedirectResponse(f"/connexion?next={destination}", status_code=303)
+
+
+@app.exception_handler(MustEnroll)
+async def _rediriger_vers_enrolement(
+    request: Request, exc: MustEnroll
+) -> RedirectResponse:
+    """Privilégié sans second facteur : enrôlement MFA obligatoire."""
+    return RedirectResponse("/mfa/enroler", status_code=303)
 
 
 @app.exception_handler(NotAuthorized)
@@ -98,14 +167,18 @@ async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
 @app.get("/api", tags=["systeme"], summary="Informations techniques sur l'application")
 def api_info() -> dict:
     """Point d'entree de l'API : renvoie l'etat de l'application."""
-    return {
+    infos: dict = {
         "application": settings.app_name,
         "version": app.version,
         "devise": settings.currency,
         "interface_graphique": "/",
-        "documentation_api": "/docs",
-        "base_de_donnees": "sqlite" if settings.is_sqlite else "postgresql",
     }
+    # Hors exposition publique uniquement : documentation et nature du backend
+    # (évite toute fuite d'architecture ; /health reste la sonde Docker).
+    if docs_enabled():
+        infos["documentation_api"] = "/docs"
+        infos["base_de_donnees"] = "sqlite" if settings.is_sqlite else "postgresql"
+    return infos
 
 
 @app.get("/health", tags=["systeme"], summary="Etat de l'application (supervision)")
@@ -154,3 +227,7 @@ app.include_router(web.router, include_in_schema=False)
 # Ecrans **lecture seule** de la navigation P2 (aucune mutation comptable) :
 # meme surface HTML, chemins distincts des routes metier existantes.
 app.include_router(web_lecture.router, include_in_schema=False)
+# MFA et sessions personnelles (LAC-IAM-01) : meme surface HTML.
+app.include_router(web_mfa.router, include_in_schema=False)
+# Demandes d'acces, invitations, recuperation (LAC-IAM-01).
+app.include_router(web_demandes.router, include_in_schema=False)

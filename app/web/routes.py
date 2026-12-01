@@ -6,9 +6,12 @@ collecter la saisie, appeler le service et afficher le resultat.
 
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
+
+logger = logging.getLogger("lacompta.auth")
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -16,7 +19,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import hash_password, verify_password
+from app.core.rate_limit import (
+    LOGIN_ACCOUNT_LIMIT,
+    LOGIN_IP_LIMIT,
+    check_and_record,
+    get_client_ip,
+    is_blocked,
+    login_account_key,
+    login_ip_key,
+    record_failure,
+    reset_key,
+)
+from app.core.security import hash_password, needs_rehash, verify_password
 from app.db.seed import create_user as creer_utilisateur
 from app.db.seed import get_or_create_fiscal_year
 from app.db.session import get_db
@@ -106,11 +120,20 @@ from app.services.vat import (
     vat_return,
     vat_summary_by_rate,
 )
+from app.services.sessions import (
+    AccountBlocked,
+    check_account_usable,
+    create_mfa_pending_token,
+    create_session,
+    mfa_enrolled,
+    revoke_all_user_sessions,
+)
 from app.web.deps import (
     COMPANY_COOKIE,
     ROLE_LABELS_WEB,
     SESSION_COOKIE,
     NotAuthorized,
+    clear_mfa_pending_cookie,
     exiger_ecriture,
     format_amount,
     get_web_company,
@@ -118,6 +141,7 @@ from app.web.deps import (
     login_user,
     logout_user,
     render,
+    set_mfa_pending_cookie,
 )
 
 router = APIRouter(tags=["interface"])
@@ -194,14 +218,41 @@ def connexion(
     next: str = Form("/"),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    adresse = (email or "").strip().lower()
+    ip = get_client_ip(request)
+    allowed_ip, retry_ip = check_and_record(db, login_ip_key(ip), LOGIN_IP_LIMIT)
+    if not allowed_ip:
+        logger.warning("auth.web rate-limit ip=%s email=%s", ip, adresse)
+        reponse = render(
+            request, "login.html", title="Connexion",
+            msg="Trop de tentatives : réessayez dans quelques minutes.",
+            level="error", email=email, next_url=next,
+        )
+        reponse.status_code = 429
+        reponse.headers["Retry-After"] = str(retry_ip)
+        return reponse
+    account_key = login_account_key(adresse)
+    blocked, retry_acct = is_blocked(db, account_key, LOGIN_ACCOUNT_LIMIT)
+    if blocked:
+        logger.warning("auth.web compte verrouillé email=%s ip=%s", adresse, ip)
+        reponse = render(
+            request, "login.html", title="Connexion",
+            msg="Trop de tentatives : réessayez dans quelques minutes.",
+            level="error", email=email, next_url=next,
+        )
+        reponse.status_code = 429
+        reponse.headers["Retry-After"] = str(retry_acct)
+        return reponse
     user = db.execute(
-        select(User).where(User.email == email.strip().lower())
+        select(User).where(User.email == adresse)
     ).scalar_one_or_none()
     if (
         user is None
         or not user.is_active
         or not verify_password(password, user.password_hash)
     ):
+        record_failure(db, account_key, LOGIN_ACCOUNT_LIMIT)
+        logger.warning("auth.web échec email=%s ip=%s", adresse, ip)
         return render(
             request,
             "login.html",
@@ -211,15 +262,42 @@ def connexion(
             email=email,
             next_url=next,
         )
-    response = redirect_to(next or "/", f"Bienvenue {user.full_name}.")
-    login_user(response, user)
+    try:
+        check_account_usable(user)
+    except AccountBlocked as exc:
+        logger.warning("auth.web compte bloqué email=%s ip=%s", adresse, ip)
+        return render(
+            request, "login.html", title="Connexion", msg=str(exc),
+            level="error", email=email, next_url=next,
+        )
+    reset_key(db, account_key)
+    logger.info("auth.web succès email=%s ip=%s user_id=%s", adresse, ip, user.id)
+    if needs_rehash(user.password_hash):
+        user.password_hash = hash_password(password)
+        db.commit()
+    # Garde-fou open-redirect : seules les redirections internes sont honorées.
+    destination = next or "/"
+    if not destination.startswith("/") or destination.startswith("//"):
+        destination = "/"
+    # MFA : second facteur avant toute session (cookie d'attente 5 min).
+    if mfa_enrolled(db, user.id):
+        response = redirect_to("/mfa/verifier?next=" + destination, "", "info")
+        set_mfa_pending_cookie(response, create_mfa_pending_token(user))
+        return response
+    jeton = create_session(
+        db, user, ip=ip, user_agent=request.headers.get("user-agent", "")
+    )
+    response = redirect_to(destination, f"Bienvenue {user.full_name}.")
+    login_user(response, jeton)
     return response
 
 
-@router.get("/deconnexion")
-def deconnexion() -> RedirectResponse:
+@router.post("/deconnexion")
+def deconnexion(request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
+    """Déconnexion par POST protégé (CSRF) : session révoquée en base."""
     response = redirect_to("/connexion", "Vous avez été déconnecté.", "info")
-    logout_user(response)
+    logout_user(response, db, request.cookies.get(SESSION_COOKIE))
+    clear_mfa_pending_cookie(response)
     return response
 
 
@@ -1654,8 +1732,16 @@ def page_utilisateurs(
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    from app.models import COMPTE_STATUT_LABELS, UserTotp
+
     utilisateurs = db.execute(select(User).order_by(User.id)).scalars().all()
     roles = db.execute(select(Role).order_by(Role.id)).scalars().all()
+    mfa_actifs = {
+        uid
+        for (uid,) in db.execute(
+            select(UserTotp.user_id).where(UserTotp.enabled.is_(True))
+        ).all()
+    }
     return render(
         request,
         "parametres_utilisateurs.html",
@@ -1665,6 +1751,8 @@ def page_utilisateurs(
         active="utilisateurs",
         utilisateurs=utilisateurs,
         roles=roles,
+        mfa_actifs=mfa_actifs,
+        statuts=COMPTE_STATUT_LABELS,
     )
 
 
@@ -1675,19 +1763,29 @@ def creer_compte_utilisateur(
     full_name: str = Form(""),
     password: str = Form(...),
     roles: list[str] = Form(default=[]),
+    reauth_password: str = Form(""),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
         raise NotAuthorized()
-    if len(password) < 8:
+    roles_choisis = tuple(roles) or ("COMPTABLE",)
+    # Attribution ADMIN : ré-authentification exigée (opération sensible).
+    if "ADMIN" in roles_choisis and not verify_password(
+        reauth_password or "", user.password_hash
+    ):
         return redirect_to(
             "/parametres/utilisateurs",
-            "Le mot de passe doit contenir au moins 8 caractères.",
+            "Attribution ADMIN refusée : confirmez avec votre mot de passe.",
             "error",
         )
-    roles_choisis = tuple(roles) or ("COMPTABLE",)
+    # Politique NIST (LAC-IAM-01) : 15 minimum, sans composition imposée.
+    from app.core.password_policy import validate_new_password
+
+    rejets = validate_new_password(password, email=email, full_name=full_name)
+    if rejets:
+        return redirect_to("/parametres/utilisateurs", " ".join(rejets), "error")
     try:
         creer_utilisateur(
             db,
@@ -1705,6 +1803,212 @@ def creer_compte_utilisateur(
     return redirect_to(
         "/parametres/utilisateurs",
         f"Utilisateur {email.strip()} créé avec le(s) rôle(s) {', '.join(roles_choisis)}.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Administration du cycle de vie des comptes (LAC-IAM-01 §6C, ADMIN + CSRF)
+# ---------------------------------------------------------------------------
+def _cible_compte(db: Session, user_id: int, admin: User) -> User | RedirectResponse:
+    """Résout un compte administrable (jamais soi-même pour ces actions)."""
+    cible = db.get(User, user_id)
+    if cible is None:
+        return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
+    if cible.id == admin.id:
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Opération interdite sur votre propre compte.",
+            "error",
+        )
+    return cible
+
+
+def _notifier_changement(db: Session, cible: User, detail: str) -> None:
+    from app.services import mail_content
+    from app.services.mailer import queue_email
+
+    objet, texte, html = mail_content.changement_sensible(
+        (cible.full_name or cible.email).split(" ")[0], detail
+    )
+    queue_email(db, to_email=cible.email, subject=objet, body_text=texte,
+                body_html=html, kind="sensible")
+
+
+@router.post("/parametres/utilisateurs/{user_id}/suspendre")
+def suspendre_compte(
+    request: Request,
+    user_id: int,
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from app.core.audit import log_action
+    from app.models import COMPTE_SUSPENDU
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    cible.status = COMPTE_SUSPENDU
+    revoquees = revoke_all_user_sessions(db, cible.id, "account_suspended")
+    _notifier_changement(db, cible, "Votre compte LACOMPTA a été suspendu par l'administrateur.")
+    log_action(db, action="ACCOUNT_SUSPENDED", entity="User", entity_id=cible.id,
+               user_id=user.id, payload={"sessions_revoquees": revoquees},
+               ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} suspendu.", "info")
+
+
+@router.post("/parametres/utilisateurs/{user_id}/activer")
+def activer_compte(
+    request: Request,
+    user_id: int,
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from app.core.audit import log_action
+    from app.models import COMPTE_ACTIF
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    cible.status = COMPTE_ACTIF
+    _notifier_changement(db, cible, "Votre compte LACOMPTA est de nouveau actif.")
+    log_action(db, action="ACCOUNT_ACTIVATED", entity="User", entity_id=cible.id,
+               user_id=user.id, ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} activé.")
+
+
+@router.post("/parametres/utilisateurs/{user_id}/expirer")
+def expirer_compte(
+    request: Request,
+    user_id: int,
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from app.core.audit import log_action
+    from app.models import COMPTE_EXPIRE
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    cible.status = COMPTE_EXPIRE
+    revoquees = revoke_all_user_sessions(db, cible.id, "account_expired")
+    _notifier_changement(db, cible, "Votre accès LACOMPTA a expiré.")
+    log_action(db, action="ACCOUNT_EXPIRED", entity="User", entity_id=cible.id,
+               user_id=user.id, payload={"sessions_revoquees": revoquees},
+               ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} expiré.", "info")
+
+
+@router.post("/parametres/utilisateurs/{user_id}/prolonger")
+def prolonger_compte(
+    request: Request,
+    user_id: int,
+    jours: int = Form(30),
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from datetime import datetime, timezone
+
+    from app.core.audit import log_action
+    from app.models import COMPTE_ACTIF
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    jours = max(1, min(int(jours or 30), 365))
+    maintenant = datetime.now(timezone.utc).replace(tzinfo=None)
+    base = cible.expires_at.replace(tzinfo=None) if cible.expires_at else maintenant
+    if base < maintenant:
+        base = maintenant
+    from datetime import timedelta
+
+    cible.expires_at = base + timedelta(days=jours)
+    cible.status = COMPTE_ACTIF
+    log_action(db, action="ACCOUNT_EXTENDED", entity="User", entity_id=cible.id,
+               user_id=user.id, payload={"jours": jours},
+               ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to(
+        "/parametres/utilisateurs", f"Compte {cible.email} prolongé de {jours} jour(s)."
+    )
+
+
+@router.post("/parametres/utilisateurs/{user_id}/revoquer-sessions")
+def revoquer_sessions_compte(
+    request: Request,
+    user_id: int,
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from app.core.audit import log_action
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    cible = db.get(User, user_id)
+    if cible is None:
+        return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
+    revoquees = revoke_all_user_sessions(db, cible.id, "revoked_by_admin")
+    log_action(db, action="SESSIONS_REVOKED_BY_ADMIN", entity="User",
+               entity_id=cible.id, user_id=user.id,
+               payload={"sessions_revoquees": revoquees},
+               ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to(
+        "/parametres/utilisateurs",
+        f"{revoquees} session(s) révoquée(s) pour {cible.email}.",
+        "info",
+    )
+
+
+@router.post("/parametres/utilisateurs/{user_id}/reinitialiser-mfa")
+def reinitialiser_mfa_compte(
+    request: Request,
+    user_id: int,
+    reauth_password: str = Form(...),
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    from app.core.audit import log_action
+    from app.models import RecoveryCode, UserTotp
+
+    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+        raise NotAuthorized()
+    # Ré-authentification exigée (opération sensible, anti-verrouillage audité).
+    if not verify_password(reauth_password or "", user.password_hash):
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Réinitialisation MFA refusée : confirmez avec votre mot de passe.",
+            "error",
+        )
+    cible = db.get(User, user_id)
+    if cible is None:
+        return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
+    enrolement = db.get(UserTotp, user_id)
+    if enrolement is not None:
+        db.delete(enrolement)
+    db.query(RecoveryCode).filter(RecoveryCode.user_id == user_id).delete()
+    revoquees = revoke_all_user_sessions(db, user_id, "mfa_reset_by_admin")
+    _notifier_changement(
+        db, cible,
+        "Votre second facteur a été réinitialisé par l'administrateur : "
+        "reconnectez-vous pour vous ré-enrôler.",
+    )
+    log_action(db, action="MFA_RESET_BY_ADMIN", entity="User", entity_id=user_id,
+               user_id=user.id, payload={"sessions_revoquees": revoquees},
+               ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to(
+        "/parametres/utilisateurs", f"MFA réinitialisée pour {cible.email}.", "info"
     )
 
 

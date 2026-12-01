@@ -18,9 +18,12 @@ from __future__ import annotations
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -34,7 +37,23 @@ from app.services.period_locks import PeriodLockError, verrouiller_periode
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 EXPECTED_DATABASE = "compta_ma_test"
-EXPECTED_ALEMBIC_HEAD = "a50e63267636"
+def _tete_alembic() -> str:
+    """Tete Alembic courante, lue dans les scripts de migration.
+
+    La valeur n'est jamais figee en dur : chaque lot qui ajoute une migration
+    (par ex. LAC-IAM-01 -> e4f1a2b3c5d6) rendrait sinon ces preuves PG5D
+    rouges alors que le schema est correct.
+    """
+    config = Config(str(RACINE / "alembic.ini"))
+    config.set_main_option("script_location", str(RACINE / "alembic"))
+    tete = ScriptDirectory.from_config(config).get_current_head()
+    if not tete:  # pragma: no cover - garde-fou
+        raise RuntimeError("Aucune tete Alembic detectee.")
+    return tete
+
+
+RACINE = Path(__file__).resolve().parent.parent
+EXPECTED_ALEMBIC_HEAD = _tete_alembic()
 YEAR = 2099
 
 

@@ -1,0 +1,49 @@
+# Services DEMO persistants (LAC-DEMO-06) — override stable.
+# ------------------------------------------------------------
+# Fichier à placer sur le VPS : /srv/lacompta/demo/docker-compose.demo-persist.yml
+# (NOUVEAU fichier, distinct des overrides de release ; jamais écrasé par un
+# déploiement). Objet : garantir la conservation des marqueurs DEMO et des
+# réglages PUBLIC LIVE à chaque redémarrage / déploiement.
+#
+# Ordre de chargement (stable dans le temps) :
+#   docker compose -f docker-compose.yml \
+#                  -f docker-compose.release-<SHA>.yml \
+#                  -f docker-compose.demo-persist.yml up -d --build
+#
+# Règles :
+# - Aucun secret ici (les secrets restent dans /srv/lacompta/shared/compta-ma-demo.env).
+# - Aucun port public : 127.0.0.1:8001 uniquement, via Nginx.
+# - DEMO_SEED_ENABLED=false au runtime (le seed exige true uniquement pendant
+#   l'opération manuelle de seed, jamais en service).
+# - Ne pas augmenter les privilèges PostgreSQL (rôles PG6E2 inchangés).
+
+services:
+  app:
+    env_file:
+      - /srv/lacompta/shared/compta-ma-demo.env
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      APP_NAME: LACOMPTA.MA
+      # Marqueurs DEMO (runtime) — NE PAS MODIFIER sans lot dédié.
+      LACOMPTA_ENV: demo
+      DEMO_INSTANCE_ID: lacompta-demo
+      DEMO_SEED_ENABLED: "false"
+      # Sessions plus courtes en exposition publique (compensatoire sans MFA).
+      ACCESS_TOKEN_EXPIRE_MINUTES: "120"
+    ports:
+      - "127.0.0.1:8001:8000"
+    restart: unless-stopped
+
+  # Garde-fous : la base reste strictement interne (aucun port publié).
+  db:
+    ports: []
+    restart: unless-stopped
+
+  migrate:
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      LACOMPTA_ENV: demo
+      DEMO_INSTANCE_ID: lacompta-demo
+      DEMO_SEED_ENABLED: "false"

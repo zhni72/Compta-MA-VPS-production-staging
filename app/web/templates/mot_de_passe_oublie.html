@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mot de passe oublié — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Mot de passe oublié</p>
+    </header>
+    <div class="body">
+      {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
+      <form method="post" action="/mot-de-passe-oublie">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field" style="position:absolute;left:-9999px" aria-hidden="true">
+          <label for="site_web">Ne pas remplir</label>
+          <input type="text" id="site_web" name="site_web" value="" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="email" class="required">Adresse e-mail du compte</label>
+          <input type="email" id="email" name="email" required maxlength="150" autocomplete="email">
+        </div>
+        <button type="submit" class="btn btn-primary">Recevoir un lien</button>
+      </form>
+      <p style="margin-top:12px"><a href="/connexion">Retour à la connexion</a></p>
+    </div>
+    <footer>Lien valable 30 minutes, à usage unique.</footer>
+  </div>
+</div>
+</body>
+</html>

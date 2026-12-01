@@ -1,0 +1,48 @@
+name: Dependency Security Gate
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+
+      - name: Install audit tool
+        run: python -m pip install pip-audit==2.10.1
+
+      - name: Audit production dependencies
+        run: |
+          python -m pip_audit --strict \
+            -r requirements-prod.lock.txt
+
+      - name: Validate Linux production installation
+        run: |
+          python -m venv /tmp/lacompta-prod
+          /tmp/lacompta-prod/bin/python -m pip install \
+            -r requirements-prod.lock.txt
+          /tmp/lacompta-prod/bin/python -m pip check
+
+      - name: Audit installed production dependencies
+        run: |
+          SITE=$(/tmp/lacompta-prod/bin/python -c \
+            "import sysconfig; print(sysconfig.get_path('purelib'))")
+          python -m pip_audit --strict --path "$SITE"

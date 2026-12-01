@@ -11,6 +11,7 @@
   <div class="actions">
     {% if courant %}
     <form method="post" action="/rapprochement/{{ courant.id }}/auto" style="display:inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-primary">Appariement automatique</button>
     </form>
     {% endif %}
@@ -36,6 +37,7 @@
   <header><span>Importer un relevé (CSV : date;libelle;reference;debit;credit)</span></header>
   <div class="body">
     <form method="post" action="/rapprochement/importer">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
           <label for="account_number">Compte de trésorerie</label>
@@ -126,6 +128,7 @@
           <td>
             {% if ligne.reconciled %}
             <form method="post" action="/rapprochement/lignes/{{ ligne.id }}/de-rapprocher">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small">Annuler</button>
             </form>
             {% else %}

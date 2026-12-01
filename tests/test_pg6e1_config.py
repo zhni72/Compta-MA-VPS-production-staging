@@ -106,16 +106,25 @@ def test_e_production_rejects_short_secret_key():
     assert "SECRET_KEY" in str(excinfo.value)
 
 
+def _cle_mfa_test() -> str:
+    """Clé Fernet de test générée en mémoire (jamais un secret réel)."""
+    from cryptography.fernet import Fernet
+
+    return Fernet.generate_key().decode()
+
+
 def test_f_valid_production_postgresql_runtime_config_accepted():
     """F. Une configuration runtime PostgreSQL de production valide est acceptee.
 
     `MIGRATION_DATABASE_URL` n'est PAS requise pour demarrer l'application.
+    LAC-IAM-01 : `MFA_ENCRYPTION_KEY` (distincte, hors dépôt) est requise.
     """
     settings = Settings(
         environment="production",
         debug=False,
         database_url=PG_DATABASE_URL,
         secret_key=VALID_SECRET_KEY,
+        mfa_encryption_key=_cle_mfa_test(),
     )
     assert settings.environment == "production"
     assert settings.debug is False
@@ -140,3 +149,57 @@ def test_h_alembic_database_url_prefers_migration_database_url():
     )
     assert settings.alembic_database_url == PG_MIGRATION_URL
     assert settings.migration_database_url == PG_MIGRATION_URL
+
+
+def test_i_production_requiert_cle_mfa_distincte():
+    """I (LAC-IAM-01). La production exige MFA_ENCRYPTION_KEY."""
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(
+            environment="production",
+            debug=False,
+            database_url=PG_DATABASE_URL,
+            secret_key=VALID_SECRET_KEY,
+        )
+    assert "MFA_ENCRYPTION_KEY" in str(excinfo.value)
+
+
+def test_j_production_smtp_reel_exige_tls_et_base_publique():
+    """J (LAC-IAM-01). SMTP réel : TLS + identifiants + base https requis."""
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(
+            environment="production",
+            debug=False,
+            database_url=PG_DATABASE_URL,
+            secret_key=VALID_SECRET_KEY,
+            mfa_encryption_key=_cle_mfa_test(),
+            mail_simulation=False,
+        )
+    assert "smtp_host" in str(excinfo.value)
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(
+            environment="production",
+            debug=False,
+            database_url=PG_DATABASE_URL,
+            secret_key=VALID_SECRET_KEY,
+            mfa_encryption_key=_cle_mfa_test(),
+            mail_simulation=False,
+            smtp_host="smtp.lacompta.ma",
+            smtp_username="noreply",
+            smtp_password="motdepasse_test",
+            public_base_url="https://demo.lacompta.ma",
+            smtp_use_tls=False,
+        )
+    assert "TLS" in str(excinfo.value)
+
+
+def test_k_demo_exposee_exige_cle_mfa(monkeypatch):
+    """K (LAC-IAM-01). DEMO exposée : clé MFA requise, base https requise."""
+    monkeypatch.setenv("LACOMPTA_ENV", "demo")
+    monkeypatch.setenv("DEMO_INSTANCE_ID", "lacompta-demo")
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(database_url=SQLITE_DATABASE_URL)
+    assert "MFA_ENCRYPTION_KEY" in str(excinfo.value)
+    settings = Settings(
+        database_url=SQLITE_DATABASE_URL, mfa_encryption_key=_cle_mfa_test()
+    )
+    assert settings.is_demo is True

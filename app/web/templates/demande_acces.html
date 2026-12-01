@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demander un accès — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card" style="max-width:560px">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Demande d'accès à l'environnement de démonstration</p>
+      {% if is_demo %}
+      <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
+      {% endif %}
+    </header>
+    <div class="body">
+      {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
+      <form method="post" action="/demande-acces">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field" style="position:absolute;left:-9999px" aria-hidden="true">
+          <label for="site_web">Ne pas remplir</label>
+          <input type="text" id="site_web" name="site_web" value="" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="kind" class="required">Type d'accès</label>
+          <select id="kind" name="kind" required>
+            {% if 'demo_prospect' in kinds %}
+            <option value="demo_prospect" {{ 'selected' if kind == 'demo_prospect' }}>Prospect — découverte (7 jours, lecture seule)</option>
+            {% endif %}
+            {% if 'demo_formation' in kinds %}
+            <option value="demo_formation" {{ 'selected' if kind == 'demo_formation' }}>Formation — prise en main (30 jours)</option>
+            {% endif %}
+            {% if 'live_client' in kinds %}
+            <option value="live_client" {{ 'selected' if kind == 'live_client' }}>Compte client</option>
+            {% endif %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="first_name" class="required">Prénom</label>
+          <input type="text" id="first_name" name="first_name" value="{{ first_name or '' }}" required maxlength="80" autocomplete="given-name">
+        </div>
+        <div class="field">
+          <label for="last_name" class="required">Nom</label>
+          <input type="text" id="last_name" name="last_name" value="{{ last_name or '' }}" required maxlength="80" autocomplete="family-name">
+        </div>
+        <div class="field">
+          <label for="company_name" class="required">Société</label>
+          <input type="text" id="company_name" name="company_name" value="{{ company_name or '' }}" required maxlength="150" autocomplete="organization">
+        </div>
+        <div class="field">
+          <label for="email" class="required">Adresse e-mail professionnelle</label>
+          <input type="email" id="email" name="email" value="{{ email or '' }}" required maxlength="150" autocomplete="email">
+        </div>
+        <div class="field">
+          <label for="phone">Téléphone (optionnel)</label>
+          <input type="tel" id="phone" name="phone" value="{{ phone or '' }}" maxlength="40" autocomplete="tel">
+        </div>
+        <div class="field">
+          <label for="motif_cle" class="required">Motif de la demande</label>
+          <select id="motif_cle" name="motif_cle" required>
+            {% for cle, libelle in motifs.items() %}
+            <option value="{{ cle }}">{{ libelle }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="motif_detail">Précisions (optionnel)</label>
+          <input type="text" id="motif_detail" name="motif_detail" maxlength="400" placeholder="Contexte, besoins, délais…">
+        </div>
+        <div class="field">
+          <label style="font-weight:400">
+            <input type="checkbox" name="consentement" value="on" required style="width:auto; margin-right:6px">
+            J'accepte le traitement de mes données pour l'instruction de cette demande (obligatoire).
+          </label>
+          <p class="field-help">Données utilisées uniquement pour la gestion des accès ; aucun partage commercial.</p>
+        </div>
+        <button type="submit" class="btn btn-primary">Envoyer la demande</button>
+      </form>
+      <p style="margin-top:12px"><a href="/connexion">Retour à la connexion</a></p>
+    </div>
+    <footer>Un e-mail de vérification vous sera envoyé avant validation par l'administrateur.</footer>
+  </div>
+</div>
+</body>
+</html>

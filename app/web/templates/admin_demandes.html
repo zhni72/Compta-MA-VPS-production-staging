@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Demandes d'accès</h1>
+    <div class="breadcrumb">
+      <a href="/">Accueil</a> &middot; Paramètres &middot; {{ demandes | length }} demande(s)
+    </div>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/parametres/utilisateurs">Utilisateurs</a>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Recherche et filtrage</span></header>
+  <form class="filters" method="get" action="/admin/demandes">
+    <input type="text" name="recherche" value="{{ recherche or '' }}" placeholder="E-mail, société, nom…" style="max-width:260px">
+    <select name="statut">
+      <option value="">Tous statuts</option>
+      <option value="recue" {{ 'selected' if statut == 'recue' }}>Reçue</option>
+      <option value="email_verifiee" {{ 'selected' if statut == 'email_verifiee' }}>E-mail vérifié</option>
+      <option value="en_attente" {{ 'selected' if statut == 'en_attente' }}>En attente</option>
+      <option value="invitation_emise" {{ 'selected' if statut == 'invitation_emise' }}>Invitation émise</option>
+      <option value="refusee" {{ 'selected' if statut == 'refusee' }}>Refusée</option>
+      <option value="expiree" {{ 'selected' if statut == 'expiree' }}>Expirée</option>
+    </select>
+    <select name="kind">
+      <option value="">Tous parcours</option>
+      <option value="demo_prospect" {{ 'selected' if kind == 'demo_prospect' }}>Prospect (7 j)</option>
+      <option value="demo_formation" {{ 'selected' if kind == 'demo_formation' }}>Formation (30 j)</option>
+      <option value="live_client" {{ 'selected' if kind == 'live_client' }}>Client</option>
+    </select>
+    <button type="submit" class="btn">Filtrer</button>
+  </form>
+</div>
+
+<div class="card">
+  <header><span>Demandes ({{ demandes | length }})</span></header>
+  <div class="body tight table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>ID</th><th>Demandeur</th><th>Société</th><th>E-mail</th><th>Parcours</th><th>Statut</th><th>Décision</th></tr>
+      </thead>
+      <tbody>
+        {% for d in demandes %}
+        <tr>
+          <td>{{ d.id }}</td>
+          <td>{{ d.first_name }} {{ d.last_name }}{% if d.phone %}<br><span class="field-help">{{ d.phone }}</span>{% endif %}</td>
+          <td>{{ d.company_name }}<br><span class="field-help">{{ d.motif }}</span></td>
+          <td class="code">{{ d.email }}</td>
+          <td>{{ d.kind }}</td>
+          <td><span class="badge badge-blue">{{ d.status }}</span></td>
+          <td style="white-space:normal; min-width:280px">
+            {% if d.status == 'en_attente' %}
+            <form method="post" action="/admin/demandes/{{ d.id }}/valider" style="margin-bottom:6px">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <div>
+                {% for r in roles %}
+                {% if r.code in ('LECTEUR', 'COMPTABLE') %}
+                <label style="font-weight:400; display:inline-block; margin-right:8px">
+                  <input type="checkbox" name="roles" value="{{ r.code }}" style="width:auto"
+                         {{ 'checked' if r.code == 'LECTEUR' }}> {{ r.code }}
+                </label>
+                {% endif %}
+                {% endfor %}
+              </div>
+              <div>
+                {% for c in dossiers %}
+                <label style="font-weight:400; display:inline-block; margin-right:8px">
+                  <input type="checkbox" name="dossiers" value="{{ c.id }}" style="width:auto"> {{ c.name[:28] }}
+                </label>
+                {% endfor %}
+              </div>
+              <button type="submit" class="btn btn-small btn-success">Valider + inviter (24 h)</button>
+            </form>
+            <form method="post" action="/admin/demandes/{{ d.id }}/refuser">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="text" name="motif" placeholder="Motif du refus (≥ 10 car.)" required minlength="10" style="width:200px">
+              <button type="submit" class="btn btn-small btn-danger">Refuser</button>
+            </form>
+            {% elif d.created_user_id %}
+            <span class="field-help">Compte #{{ d.created_user_id }} créé</span>
+            {% elif d.motif_refus %}
+            <span class="field-help">Refus : {{ d.motif_refus }}</span>
+            {% else %}
+            <span class="field-help">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">Aucune demande.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

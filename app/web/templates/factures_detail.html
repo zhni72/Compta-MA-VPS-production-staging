@@ -22,6 +22,7 @@
     {% if facture.status == 'draft' %}
     <form method="post" action="/factures/{{ facture.id }}/valider" style="display:inline"
           onsubmit="return confirm('Valider la facture ? Un numéro définitif sera attribué et l''écriture comptable sera générée.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-success">Valider et comptabiliser</button>
     </form>
     {% endif %}
@@ -151,6 +152,7 @@
     <div class="body">
       {% if facture.status in ('validated', 'partially_paid') %}
       <form method="post" action="/factures/{{ facture.id }}/regler">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-grid cols-2">
           <div>
             <label for="amount" class="required">Montant encaissé / payé</label>
@@ -196,6 +198,7 @@
       <hr style="margin:16px 0; border:none; border-top:1px solid var(--border)">
       <form method="post" action="/factures/{{ facture.id }}/annuler"
             onsubmit="return confirm('Annuler ce document ? Une contre-écriture sera générée et le numéro restera consommé.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label for="reason" class="required">Motif d'annulation</label>
         <input type="text" id="reason" name="reason" required minlength="3"
                placeholder="ex. erreur de client, doublon…">

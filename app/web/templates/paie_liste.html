@@ -81,6 +81,7 @@
   <header><span>Nouvelle fiche salarié</span></header>
   <div class="body">
     <form method="post" action="/paie/salarie">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
           <label for="matricule">Matricule <span class="required">*</span></label>
@@ -147,14 +148,17 @@
     <header><span>Cycle de paie {{ periode }}</span></header>
     <div class="body">
       <form method="post" action="/paie/preparer" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <button type="submit" class="btn btn-primary">Préparer (calculer)</button>
       </form>
       <form method="post" action="/paie/valider" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <button type="submit" class="btn">Valider (écriture)</button>
       </form>
       <form method="post" action="/paie/payer">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <div class="field">
           <label for="mode">Règlement du net</label>

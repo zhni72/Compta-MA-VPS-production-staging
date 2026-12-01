@@ -11,6 +11,7 @@
   </div>
   <div class="actions">
     <form method="post" action="/stocks/stock-final" style="display:inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="exercice" value="{{ exercice }}">
       <button type="submit" class="btn">Constater le stock final {{ exercice }}</button>
     </form>
@@ -59,6 +60,7 @@
   <header><span>Nouvel article</span></header>
   <div class="body">
     <form method="post" action="/stocks/article">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
           <label for="reference">Référence <span class="required">*</span></label>
@@ -137,6 +139,7 @@
           <td>
             <form method="post" action="/stocks/{{ ligne.reference }}/mouvement"
                   style="display:flex; gap:4px; align-items:center">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <select name="movement_type" style="width:90px">
                 <option value="entree">Entrée</option>
                 <option value="sortie">Sortie</option>

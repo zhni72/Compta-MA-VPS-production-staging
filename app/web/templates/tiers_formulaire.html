@@ -12,6 +12,7 @@
 </div>
 
 <form method="post" action="/tiers/nouveau">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="card">
     <header><span>Identité</span></header>
     <div class="body">

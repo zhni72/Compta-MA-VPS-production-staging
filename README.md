@@ -24,15 +24,15 @@ python -m venv .venv
 
 # 1) Schema de base (migrations Alembic) + amorcage des referentiels
 .\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m app.db.seed
+.\.venv\Scripts\python.exe -m app.db.seed --password "votre phrase de passe admin (15 caracteres minimum)"
 
 # 2) Lancer l'API
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
 - Documentation interactive : <http://127.0.0.1:8000/docs>
-- Compte créé par défaut : `admin@compta.ma` / `Admin@2026` (**à changer
-  immédiatement**, voir `--email` / `--password`).
+- Compte initial : `admin@compta.ma` + mot de passe fourni explicitement via
+  `--password` (aucun mot de passe par défaut depuis LAC-IAM-01).
 
 ### Commandes utiles
 
@@ -51,7 +51,7 @@ graphique complète, en français, dans le style des logiciels de gestion maroca
 (Sage, Ciel) — bandeau, navigation latérale, fil d'Ariane, tableaux denses,
 montants au format marocain (`1 234 567,50 DH`) et dates `18/09/2026`.
 
-Ouvrez <http://127.0.0.1:8000/> puis connectez-vous (`admin@compta.ma` / `Admin@2026`).
+Ouvrez <http://127.0.0.1:8000/> puis connectez-vous (`admin@compta.ma` + mot de passe `--password` choisi à l'amorçage).
 
 | Groupe | Écrans |
 |---|---|

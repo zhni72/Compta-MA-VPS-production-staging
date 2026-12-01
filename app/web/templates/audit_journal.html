@@ -50,6 +50,7 @@
       {% endfor %}
     </ul>
     <form method="post" action="/audit/sceller" style="margin-top:10px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn">Sceller les écritures non chaînées</button>
     </form>
   </div>

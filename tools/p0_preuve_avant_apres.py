@@ -85,9 +85,13 @@ def preuve_a1(db) -> None:
             for chemin in ("/audit", "/audit/export", "/stocks")
         }
         api_sans_jeton = client_apres.get(f"{API_PREFIX}/audit", follow_redirects=False)
+        # LAC-IAM-01 (R-03) : plus aucun mot de passe par défaut — le script
+        # exige le mot de passe réel du premier compte (argv[1], non journalisé).
+        if len(sys.argv) < 2:
+            raise SystemExit("Usage: p0_preuve_avant_apres.py <mot-de-passe-admin>")
         jeton_api = client_apres.post(
             f"{API_PREFIX}/auth/token",
-            data={"username": admin.email, "password": "Admin@2026"},
+            data={"username": admin.email, "password": sys.argv[1]},
         )
         entetes = {"Authorization": f"Bearer {jeton_api.json()['access_token']}"}
         api_avec_jeton = client_apres.get(f"{API_PREFIX}/audit", headers=entetes)

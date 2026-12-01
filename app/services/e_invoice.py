@@ -531,6 +531,10 @@ def envoyer(
     endpoint = endpoint or settings.e_invoice_endpoint
     api_key = api_key or settings.e_invoice_api_key
     simulation = settings.e_invoice_dry_run if dry_run is None else dry_run
+    # Garde-fou LAC-DEMO-06 : DEMO ne transmet JAMAIS réellement (formation,
+    # données fictives), même si un endpoint est configuré par erreur.
+    if settings.is_demo:
+        simulation = True
     jour = jour or date.today()
     identifiant_dgi: str | None = None
     if canal == CANAL_API and endpoint and not simulation:

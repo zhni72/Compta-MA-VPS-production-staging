@@ -49,7 +49,7 @@ from app.schemas.stock import (
     StockMovementCreate,
     StockProvisionCreate,
 )
-from app.schemas.user import Token, UserCreate, UserRead
+from app.schemas.user import MfaRecover, MfaVerify, Token, UserCreate, UserRead
 
 __all__ = [
     "DtsSoumissionRequest",
@@ -103,4 +103,6 @@ __all__ = [
     "Token",
     "UserCreate",
     "UserRead",
+    "MfaVerify",
+    "MfaRecover",
 ]

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Mes sessions</h1>
+    <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité</div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Sessions actives ({{ sessions | length }})</span></header>
+  <div class="body tight table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Ouverte le</th><th>Dernière activité</th><th>Expire le</th><th>Adresse IP</th><th class="center">MFA</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for s in sessions %}
+        <tr>
+          <td>{{ s.created_at.strftime('%d/%m/%Y %H:%M') }}</td>
+          <td>{{ s.last_seen_at.strftime('%d/%m/%Y %H:%M') }}</td>
+          <td>{{ s.absolute_expires_at.strftime('%d/%m/%Y %H:%M') }}</td>
+          <td class="code">{{ s.ip or '—' }}</td>
+          <td class="center">{{ 'Oui' if s.mfa_passed else 'Non' }}</td>
+          <td>
+            {% if s.jti == courant %}
+            <span class="badge badge-blue">Session courante</span>
+            {% else %}
+            <form method="post" action="/sessions/{{ s.jti }}/revoquer" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-small btn-danger">Révoquer</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty">Aucune session active.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

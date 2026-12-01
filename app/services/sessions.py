@@ -1,0 +1,265 @@
+"""Sessions authentifiées adossées en base (LAC-IAM-01, R-04/R-05).
+
+Architecture : JWT réutilisé comme vecteur, chaque `jti` étant adossé à une
+ligne `user_sessions` (expiration absolue + inactivité, révocation, Cohérence
+multi-workers, survie au redémarrage). Aucun retour silencieux vers un
+mécanisme non sécurisé : sans ligne valide, refus.
+
+  - Création : mot de passe vérifié (+ MFA si enrôlée, sinon jeton d'attente).
+  - Validation : révocation, expiration absolue, inactivité (privilégiés),
+    statut du compte (suspendu/expiré/révoqué), expiration du compte,
+    e-mail vérifié (comptes issus d'une demande), MFA exigée si enrôlée.
+  - Transition MFA : un privilégié SANS enrôlement n'est pas verrouillé — il
+    est dirigé vers l'enrôlement (`MustEnrollMfa`) ; un privilégié ENRÔLÉ sans
+    `mfa_passed` est refusé (aucune session pleine avant validation MFA).
+  - Jeton d'attente MFA : JWT 5 min, `scope="mfa"`, sans ligne de session,
+    utilisable uniquement sur les points de vérification MFA.
+
+Rôles privilégiés : `is_superadmin`, `ADMIN`, `EXPERT_COMPTABLE` (privilèges
+sensibles : utilisateurs, validation, clôture, verrouillage).
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.security import create_access_token, decode_token
+from app.models import COMPTE_ACTIF, User, UserSession, UserTotp
+
+PRIVILEGED_ROLES = frozenset({"ADMIN", "EXPERT_COMPTABLE"})
+MFA_PENDING_MINUTES = 5
+MFA_SCOPE = "mfa"
+LAST_SEEN_WRITE_SECONDS = 60  # limite les écritures d'inactivité
+
+
+class SessionRefused(Exception):
+    """Session refusée (message sûr, affichable)."""
+
+
+class SessionRevoked(SessionRefused):
+    pass
+
+
+class SessionExpired(SessionRefused):
+    pass
+
+
+class SessionIdleTimeout(SessionRefused):
+    pass
+
+
+class AccountBlocked(SessionRefused):
+    pass
+
+
+class MfaRequired(SessionRefused):
+    """MFA enrôlée mais non validée pour cette session."""
+
+
+class MustEnrollMfa(SessionRefused):
+    """Privilégié sans enrôlement TOTP : diriger vers l'enrôlement."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def is_privileged(user: User) -> bool:
+    """Vrai pour SUPERADMIN et rôles à privilèges sensibles."""
+    return bool(user.is_superadmin or user.role_codes.intersection(PRIVILEGED_ROLES))
+
+
+def mfa_enrolled(db: Session, user_id: int) -> bool:
+    """Enrôlement TOTP confirmé présent."""
+    row = db.get(UserTotp, user_id)
+    return bool(row is not None and row.enabled)
+
+
+def absolute_minutes_default() -> int:
+    """Expiration absolue par environnement (choix opérationnels centralisés)."""
+    if settings.is_demo:
+        return settings.demo_session_minutes
+    return settings.access_token_expire_minutes
+
+
+def idle_minutes_for(user: User) -> int | None:
+    """Inactivité maximale (`None` = pas de limite distincte de l'absolue)."""
+    if is_privileged(user):
+        return settings.privileged_idle_minutes
+    return None
+
+
+def create_session(
+    db: Session,
+    user: User,
+    *,
+    ip: str = "",
+    user_agent: str = "",
+    mfa_passed: bool = False,
+    absolute_minutes: int | None = None,
+) -> str:
+    """Crée une session adossée et retourne le JWT correspondant."""
+    jti = secrets.token_urlsafe(24)
+    minutes = absolute_minutes or absolute_minutes_default()
+    now = _now()
+    db.add(
+        UserSession(
+            jti=jti,
+            user_id=user.id,
+            created_at=now,
+            last_seen_at=now,
+            absolute_expires_at=now + timedelta(minutes=minutes),
+            ip=(ip or "")[:64],
+            user_agent=(user_agent or "")[:200],
+            mfa_passed=mfa_passed,
+        )
+    )
+    db.commit()
+    return create_access_token(
+        user.id, extra={"email": user.email}, expires_minutes=minutes, jti=jti
+    )
+
+
+def create_mfa_pending_token(user: User) -> str:
+    """Jeton d'attente MFA (5 min, `scope=mfa`, sans session)."""
+    return create_access_token(
+        user.id,
+        extra={"email": user.email, "scope": MFA_SCOPE},
+        expires_minutes=MFA_PENDING_MINUTES,
+    )
+
+
+def validate_mfa_pending(token: str) -> int:
+    """Valide un jeton d'attente MFA. Retourne l'identifiant utilisateur."""
+    try:
+        payload = decode_token(token)
+    except jwt.PyJWTError as exc:
+        raise SessionExpired("Session d'authentification expirée.") from exc
+    if payload.get("scope") != MFA_SCOPE:
+        raise SessionRefused("Jeton inattendu pour cette étape.")
+    try:
+        return int(payload.get("sub", 0))
+    except (TypeError, ValueError) as exc:
+        raise SessionRefused("Jeton invalide.") from exc
+
+
+def check_account_usable(user: User, now: datetime | None = None) -> None:
+    """Refuse les comptes inactifs, bloqués, expirés ou non vérifiés (demandes)."""
+    moment = now or _now()
+    if not user.is_active or (user.status or COMPTE_ACTIF) != COMPTE_ACTIF:
+        raise AccountBlocked("Compte suspendu, expiré ou révoqué.")
+    if user.expires_at is not None and moment >= user.expires_at.replace(tzinfo=None):
+        raise AccountBlocked("Compte expiré.")
+    if user.created_via_request_id is not None and user.email_verified_at is None:
+        raise AccountBlocked("Adresse e-mail non vérifiée.")
+
+
+def validate_session(db: Session, payload: dict) -> tuple[User, UserSession]:
+    """Valide un payload JWT décodé. Retourne `(utilisateur, session)`."""
+    if (payload or {}).get("scope") == MFA_SCOPE:
+        raise MfaRequired("Validation MFA requise avant tout accès.")
+    jti = (payload or {}).get("jti")
+    try:
+        user_id = int((payload or {}).get("sub", 0))
+    except (TypeError, ValueError) as exc:
+        raise SessionRefused("Jeton invalide.") from exc
+    now = _now()
+    row = db.get(UserSession, str(jti)) if jti else None
+    if row is None or row.user_id != user_id:
+        raise SessionExpired("Session inconnue ou expirée : reconnectez-vous.")
+    if row.revoked_at is not None:
+        raise SessionRevoked("Session révoquée : reconnectez-vous.")
+    if now >= row.absolute_expires_at.replace(tzinfo=None):
+        raise SessionExpired("Session expirée : reconnectez-vous.")
+    user = db.get(User, user_id)
+    if user is None:
+        raise SessionRefused("Utilisateur inexistant.")
+    check_account_usable(user, now)
+    idle = idle_minutes_for(user)
+    last_seen = (row.last_seen_at or row.created_at).replace(tzinfo=None)
+    if idle is not None and (now - last_seen).total_seconds() > idle * 60:
+        row.revoked_at = now
+        row.revoked_reason = "idle_timeout"
+        db.commit()
+        raise SessionIdleTimeout("Session expirée par inactivité : reconnectez-vous.")
+    if (
+        settings.mfa_required_privileged
+        and is_privileged(user)
+        and mfa_enrolled(db, user.id)
+        and not row.mfa_passed
+    ):
+        raise MfaRequired("Validation MFA requise pour ce compte.")
+    if (
+        settings.mfa_required_privileged
+        and is_privileged(user)
+        and not mfa_enrolled(db, user.id)
+    ):
+        raise MustEnrollMfa("Enrôlement MFA requis : configurez votre second facteur.")
+    if (now - last_seen).total_seconds() > LAST_SEEN_WRITE_SECONDS:
+        row.last_seen_at = now
+        db.commit()
+    return user, row
+
+
+def revoke_session(db: Session, jti: str, reason: str = "logout") -> bool:
+    """Révoque une session. Retourne False si inconnue ou déjà révoquée."""
+    row = db.get(UserSession, jti)
+    if row is None or row.revoked_at is not None:
+        return False
+    row.revoked_at = _now()
+    row.revoked_reason = reason[:120]
+    db.commit()
+    return True
+
+
+def revoke_all_user_sessions(
+    db: Session, user_id: int, reason: str, *, except_jti: str | None = None
+) -> int:
+    """Révoque toutes les sessions d'un utilisateur (suspension, mot de passe...)."""
+    now = _now()
+    query = select(UserSession).where(
+        UserSession.user_id == user_id, UserSession.revoked_at.is_(None)
+    )
+    if except_jti:
+        query = query.where(UserSession.jti != except_jti)
+    count = 0
+    for row in db.execute(query).scalars():
+        row.revoked_at = now
+        row.revoked_reason = reason[:120]
+        count += 1
+    db.commit()
+    return count
+
+
+def list_active_sessions(db: Session, user_id: int) -> list[UserSession]:
+    """Sessions actives (ni révoquées ni absolument expirées)."""
+    now = _now()
+    return list(
+        db.execute(
+            select(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.revoked_at.is_(None),
+                UserSession.absolute_expires_at > now,
+            )
+            .order_by(UserSession.last_seen_at.desc())
+        ).scalars()
+    )
+
+
+def purge_expired_sessions(db: Session) -> int:
+    """Purge les sessions absolument expirées. Retourne le nombre supprimé."""
+    now = _now()
+    deleted = (
+        db.query(UserSession)
+        .filter(UserSession.absolute_expires_at <= now)
+        .delete()
+    )
+    db.commit()
+    return deleted

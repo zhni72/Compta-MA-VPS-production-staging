@@ -185,6 +185,7 @@
     <header><span>Enregistrer la liasse</span></header>
     <div class="body">
       <form method="post" action="/liasse/enregistrer">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="year" value="{{ exercice }}">
         <input type="hidden" name="modele" value="{{ modele_choisi }}">
         <div class="field">
@@ -209,6 +210,7 @@
     <header><span>Dépôt et accusé de réception</span></header>
     <div class="body">
       <form method="post" action="/liasse/depot">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="year" value="{{ exercice }}">
         <input type="hidden" name="modele" value="{{ modele_choisi }}">
         <div class="grid cols-3">

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Activer mon compte — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Activation de votre compte</p>
+    </header>
+    <div class="body">
+      {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
+      <form method="post" action="/invitation">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field" style="position:absolute;left:-9999px" aria-hidden="true">
+          <label for="site_web">Ne pas remplir</label>
+          <input type="text" id="site_web" name="site_web" value="" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="password" class="required">Mot de passe (15 caractères minimum)</label>
+          <input type="password" id="password" name="password" required minlength="15"
+                 autocomplete="new-password" placeholder="Une longue phrase de passe">
+          <p class="field-help">Les phrases de passe longues sont recommandées.</p>
+        </div>
+        <div class="field">
+          <label for="password_confirm" class="required">Confirmez le mot de passe</label>
+          <input type="password" id="password_confirm" name="password_confirm" required minlength="15"
+                 autocomplete="new-password">
+        </div>
+        <button type="submit" class="btn btn-primary">Activer mon compte</button>
+      </form>
+    </div>
+    <footer>Lien d'invitation à usage unique, valable 24 heures.</footer>
+  </div>
+</div>
+</body>
+</html>

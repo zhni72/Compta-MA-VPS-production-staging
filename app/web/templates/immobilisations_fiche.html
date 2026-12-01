@@ -113,6 +113,7 @@
     <header><span>Constater la dotation ({{ comptes.dotation }} / {{ comptes.amortissement }})</span></header>
     <div class="body">
       <form method="post" action="/immobilisations/{{ fiche.code }}/doter">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
           <label for="exercice_dotation">Exercice</label>
           <input type="number" id="exercice_dotation" name="exercice" min="2000" max="2100"
@@ -131,6 +132,7 @@
     <header><span>Cession (sortie d'actif : 6513/6512 et 7513/7512)</span></header>
     <div class="body">
       <form method="post" action="/immobilisations/{{ fiche.code }}/ceder">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="grid cols-2">
           <div class="field">
             <label for="date_cession">Date de cession <span class="required">*</span></label>
@@ -179,6 +181,7 @@
   <header><span>Mise au rebut (6513 — sortie sans contrepartie)</span></header>
   <div class="body">
     <form method="post" action="/immobilisations/{{ fiche.code }}/rebut">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
           <label for="date_rebut">Date de la mise au rebut <span class="required">*</span></label>

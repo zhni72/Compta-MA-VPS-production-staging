@@ -124,6 +124,61 @@ def ctx(db: Session) -> dict:
     return {"company": company, "user": user, "year": TEST_YEAR}
 
 
+def _envelopper_csrf(test_client):
+    """Simule un navigateur conforme (LAC-IAM-01, CSRF synchroniseur).
+
+    Ajoute automatiquement la preuve CSRF aux requêtes web non sûres quand un
+    cookie d'authentification est présent et que l'appelant n'a fourni aucune
+    preuve explicite — exactement comme un formulaire rendu par le serveur.
+    Les tests CSRF dédiés contournent l'enveloppe via `client.request(...)`
+    (non enveloppé) ou une preuve explicitement fausse.
+    """
+    from app.core.security import decode_token_unverified
+    from app.web.deps import (
+        MFA_PENDING_COOKIE,
+        SESSION_COOKIE,
+        csrf_token_for_jti,
+    )
+
+    def _preuve() -> str | None:
+        jeton = test_client.cookies.get(SESSION_COOKIE) or test_client.cookies.get(
+            MFA_PENDING_COOKIE
+        )
+        payload = decode_token_unverified(jeton) if jeton else None
+        jti = (payload or {}).get("jti")
+        return csrf_token_for_jti(str(jti)) if jti else None
+
+    def _envelopper(methode, originale):
+        def envoi(url, **kwargs):
+            if "json" in kwargs:
+                # Appels API JSON (Bearer explicite, surface non-cookie) :
+                # aucune preuve CSRF à simuler, transmission intacte.
+                return originale(url, **kwargs)
+            headers = dict(kwargs.get("headers") or {})
+            donnees = kwargs.get("data")
+            explicite = "x-csrf-token" in {k.lower() for k in headers} or (
+                isinstance(donnees, dict) and "csrf_token" in donnees
+            )
+            preuve = None if explicite else _preuve()
+            if preuve is not None:
+                if isinstance(donnees, dict):
+                    kwargs["data"] = {**donnees, "csrf_token": preuve}
+                elif donnees is None and "files" not in kwargs and "content" not in kwargs:
+                    kwargs["data"] = {"csrf_token": preuve}
+                else:
+                    headers["X-CSRF-Token"] = preuve
+                    kwargs["headers"] = headers
+            else:
+                kwargs["headers"] = headers
+            return originale(url, **kwargs)
+
+        return envoi
+
+    for methode in ("post", "put", "patch", "delete"):
+        originale = getattr(test_client, methode)
+        setattr(test_client, methode, _envelopper(methode.upper(), originale))
+
+
 @pytest.fixture()
 def client(db: Session, ctx: dict):
     """Client HTTP de test partageant la base en memoire du test."""
@@ -134,6 +189,7 @@ def client(db: Session, ctx: dict):
 
     app.dependency_overrides[get_db] = lambda: db
     with TestClient(app) as test_client:
+        _envelopper_csrf(test_client)
         yield test_client
     app.dependency_overrides.clear()
 
@@ -146,3 +202,33 @@ def auth_headers(client) -> dict:
     )
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+@pytest.fixture(autouse=True)
+def _reglage_mfa_tests(monkeypatch):
+    """Réglage MFA des tests : obligation désactivée sauf opt-in explicite.
+
+    La production/DEMO garde `mfa_required_privileged=True` (défaut). Les
+    600+ tests historiques utilisent un superadmin sans enrôlement : les faire
+    tous enrôler serait du bruit. Les tests MFA dédiés réactivent
+    l'obligation par `monkeypatch` (comportement production prouvé).
+    """
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "mfa_required_privileged", False, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _cle_mfa_ephemere(monkeypatch):
+    """Clé Fernet éphémère pour les tests MFA (LAC-IAM-01).
+
+    Les compteurs et sessions sont persistés dans la base éphémère du test :
+    l'isolation est native (plus de registre mémoire à vider).
+    """
+    from cryptography.fernet import Fernet
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(
+        settings, "mfa_encryption_key", Fernet.generate_key().decode(), raising=False
+    )

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vérification — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Double authentification</p>
+      {% if is_demo %}
+      <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
+      {% endif %}
+    </header>
+    <div class="body">
+      {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
+      <form method="post" action="/mfa/verifier">
+        <input type="hidden" name="next" value="{{ next_url or '/' }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="code" class="required">Code à 6 chiffres</label>
+          <input type="text" id="code" name="code" required autofocus
+                 inputmode="numeric" pattern="[0-9 ]{6,9}" maxlength="9"
+                 autocomplete="one-time-code" placeholder="123 456">
+        </div>
+        <button type="submit" class="btn btn-primary">Vérifier</button>
+      </form>
+      <p style="margin-top:12px"><a href="/mfa/recuperation?next={{ next_url or '/' }}">Utiliser un code de secours</a></p>
+    </div>
+    <footer>Session d'authentification limitée à 5 minutes.</footer>
+  </div>
+</div>
+</body>
+</html>

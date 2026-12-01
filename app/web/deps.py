@@ -8,6 +8,8 @@ bandeau, navigation laterale, fil d'Ariane, tableaux denses, format francais.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,9 +22,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import create_access_token, decode_token
+from app.core.security import decode_token, decode_token_unverified
 from app.db.session import get_db
 from app.models import Company, User
+from app.services.sessions import (
+    MustEnrollMfa,
+    SessionRefused,
+    revoke_session,
+    validate_session,
+)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -122,9 +130,19 @@ class NotAuthorized(Exception):
     """Levee lorsqu'un utilisateur n'a pas le role requis."""
 
 
-def login_user(response: HTMLResponse, user: User) -> None:
-    """Ouvre la session web (cookie HttpOnly, SameSite=Lax)."""
-    token = create_access_token(user.id, extra={"email": user.email})
+class MustEnroll(Exception):
+    """Levee lorsqu'un privilégié doit enrôler son second facteur (MFA)."""
+
+
+MFA_PENDING_COOKIE = "compta_mfa_pending"
+MFA_PENDING_MAX_AGE = 5 * 60  # 5 minutes (jeton d'attente MFA)
+
+
+def login_user(response: HTMLResponse, token: str) -> None:
+    """Ouvre la session web (cookie HttpOnly, SameSite=Lax).
+
+    LAC-IAM-01 : le jeton provient d'une session adossée (`create_session`).
+    """
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -135,37 +153,226 @@ def login_user(response: HTMLResponse, user: User) -> None:
     )
 
 
-def logout_user(response: HTMLResponse) -> None:
+def set_mfa_pending_cookie(response: HTMLResponse, token: str) -> None:
+    """Pose le cookie d'attente MFA (5 min, HttpOnly, jamais une session)."""
+    response.set_cookie(
+        MFA_PENDING_COOKIE,
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=not settings.debug,
+        max_age=MFA_PENDING_MAX_AGE,
+    )
+
+
+def clear_mfa_pending_cookie(response: HTMLResponse) -> None:
+    response.delete_cookie(MFA_PENDING_COOKIE)
+
+
+def logout_user(response: HTMLResponse, db: Session, token: str | None = None) -> None:
+    """Ferme la session web : cookie supprimé + session révoquée en base."""
+    if token:
+        try:
+            payload = decode_token_unverified(token)
+            if payload and payload.get("jti"):
+                revoke_session(db, str(payload["jti"]), "logout")
+        except Exception:  # noqa: BLE001 - la suppression du cookie reste prioritaire
+            pass
     response.delete_cookie(SESSION_COOKIE)
 
 
 def get_web_user(request: Request, db: Session = Depends(get_db)) -> User:
-    """Utilisateur connecte (cookie de session) ; sinon redirection /connexion."""
+    """Utilisateur connecte (session adossée) ; sinon redirection /connexion."""
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         raise NotAuthenticated()
     try:
         payload = decode_token(token)
-        user_id = int(payload.get("sub", 0))
     except Exception as exc:  # jeton invalide ou expire
         raise NotAuthenticated() from exc
-    user = db.get(User, user_id)
-    if user is None or not user.is_active:
-        raise NotAuthenticated()
+    try:
+        user, _ = validate_session(db, payload)
+    except MustEnrollMfa as exc:
+        raise MustEnroll() from exc
+    except SessionRefused as exc:
+        raise NotAuthenticated() from exc
     return user
 
 
-def get_web_company(request: Request, db: Session = Depends(get_db)) -> Company | None:
-    """Dossier courant (cookie de selection, sinon premiere societe active)."""
+def get_enrollment_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """Utilisateur authentifié autorisé à (ré)enrôler son second facteur.
+
+    Identique à `get_web_user` mais sans la redirection d'enrôlement (évite
+    la boucle) : tous les autres contrôles (révocation, expirations, compte,
+    inactivité) restent exigés. Utilisé aussi pour le dossier courant, dont
+    la résolution ne dépend pas de l'enrôlement.
+    """
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        raise NotAuthenticated()
+    try:
+        payload = decode_token(token)
+    except Exception as exc:
+        raise NotAuthenticated() from exc
+    try:
+        user, _ = validate_session(db, payload)
+    except MustEnrollMfa:
+        try:
+            user_id = int((payload or {}).get("sub", 0))
+        except (TypeError, ValueError) as exc:
+            raise NotAuthenticated() from exc
+        user = db.get(User, user_id)
+        if user is None or not user.is_active:
+            raise NotAuthenticated()
+    except SessionRefused as exc:
+        raise NotAuthenticated() from exc
+    return user
+
+
+def get_web_company(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_enrollment_user),
+) -> Company | None:
+    """Dossier courant, avec isolation par affectation (LAC-DEMO-06, fail-closed).
+
+    - Cookie de sélection présent : honoré si superadmin, si l'utilisateur n'a
+      aucune affectation (historique), ou si le dossier est affecté ; sinon le
+      cookie est ignoré (repli fail-closed, sans 403 pour préserver l'UX web).
+    - Sans cookie valide : premier dossier actif affecté (ou premier actif).
+    """
+    assigned = set(user.company_ids or set())
+    # LAC-IAM-01 (E) : en exposition publique, un compte ordinaire sans
+    # affectation n'obtient implicitement AUCUN dossier (repli historique levé).
+    if (
+        (settings.is_demo or settings.environment == "production")
+        and not user.is_superadmin
+        and not assigned
+    ):
+        raise NotAuthorized()
     company_id = request.cookies.get(COMPANY_COOKIE)
     company: Company | None = None
     if company_id and company_id.isdigit():
-        company = db.get(Company, int(company_id))
-    if company is None:
-        company = db.execute(
-            select(Company).where(Company.is_active.is_(True)).order_by(Company.id)
+        wanted = int(company_id)
+        if user.is_superadmin or not assigned or wanted in assigned:
+            candidate = db.get(Company, wanted)
+            if candidate is not None and candidate.is_active:
+                return candidate
+    if not user.is_superadmin and assigned:
+        return db.execute(
+            select(Company)
+            .where(Company.is_active.is_(True), Company.id.in_(assigned))
+            .order_by(Company.id)
         ).scalars().first()
-    return company
+    return db.execute(
+        select(Company).where(Company.is_active.is_(True)).order_by(Company.id)
+    ).scalars().first()
+
+
+def docs_enabled() -> bool:
+    """Documentation OpenAPI active uniquement hors exposition publique.
+
+    Désactivée en ``production`` et sur DEMO (``is_demo``) : /docs, /redoc et
+    /openapi.json retournent 404. Conservée en développement / test.
+    """
+    return settings.environment != "production" and not settings.is_demo
+
+
+def csrf_token_for_jti(jti: str) -> str:
+    """Jeton CSRF signé lié à une session (`HMAC(SECRET, 'csrf:<jti>')`).
+
+    Mécanisme signé équivalent au jeton synchroniseur (OWASP CSRF Prevention
+    Cheat Sheet) : lié à la session, imprévisible, vérifiable sans état.
+    """
+    return hmac.new(
+        settings.secret_key.encode(), f"csrf:{jti}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def csrf_token_for_request(request: Request) -> str:
+    """Jeton CSRF attendu pour la requête (session, sinon attente MFA)."""
+    for cookie in (SESSION_COOKIE, MFA_PENDING_COOKIE):
+        token = request.cookies.get(cookie)
+        if not token:
+            continue
+        payload = decode_token_unverified(token)
+        jti = (payload or {}).get("jti")
+        if jti:
+            return csrf_token_for_jti(str(jti))
+    return ""
+
+
+async def valid_csrf(request: Request) -> bool:
+    """Vérifie la preuve CSRF (champ `csrf_token` ou en-tête `X-CSRF-Token`).
+
+    Lecture sur le corps brut MIS EN CACHE (`request.body()`) : contrairement
+    à `request.form()`, elle ne consomme pas le flux pour les handlers aval
+    (constaté sur Starlette 1.7 : `form()` en middleware vide le formulaire).
+    """
+    import re
+    from urllib.parse import parse_qsl
+
+    expected = csrf_token_for_request(request)
+    if not expected:
+        return False
+    header = (request.headers.get("x-csrf-token") or "").strip()
+    if header:
+        return hmac.compare_digest(header, expected)
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        body = await request.body()
+    except Exception:  # noqa: BLE001 - corps illisible : refus prudent
+        return False
+    submitted = ""
+    if "multipart" in content_type:
+        # Partie `csrf_token` d'un corps multipart (valeur hexadécimale) :
+        # extraction ciblée sans parser complet (le handler aval parse à son tour).
+        match = re.search(rb'name="csrf_token"\r\n\r\n([0-9a-fA-F]{1,128})\r\n', body)
+        if match:
+            submitted = match.group(1).decode("ascii", errors="ignore")
+    elif "form" in content_type or not content_type:
+        try:
+            fields = parse_qsl(body.decode("utf-8", errors="ignore"), keep_blank_values=True)
+        except Exception:  # noqa: BLE001 - corps non décodable : refus
+            return False
+        for nom, valeur in fields:
+            if nom == "csrf_token":
+                submitted = valeur.strip()
+                break
+    else:
+        return False
+    if not submitted:
+        return False
+    return hmac.compare_digest(submitted, expected)
+
+
+def is_safe_origin(request: Request) -> bool:
+    """Contrôle Origin/Referer pour les POST web (anti-CSRF, OWASP).
+
+    - ``Origin`` présent : son hôte doit égaler l'hôte requis ;
+    - sinon ``Referer`` présent : son hôte doit égaler l'hôte requis ;
+    - ni l'un ni l'autre (client non navigateur, curl, tests) : accepté,
+      la protection repose alors sur SameSite=Lax + session HttpOnly.
+    """
+    from urllib.parse import urlparse
+
+    host = (request.headers.get("host") or "").split(",")[0].strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        try:
+            if (urlparse(origin).netloc or "").lower() != host:
+                return False
+        except Exception:  # noqa: BLE001 - en-tête mal formé : refus prudent
+            return False
+        return True
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        try:
+            if (urlparse(referer).netloc or "").lower() != host:
+                return False
+        except Exception:  # noqa: BLE001 - en-tête mal formé : refus prudent
+            return False
+    return True
 
 
 def require_role(user: User, *codes: str) -> None:
@@ -218,6 +425,9 @@ def render(
         {
             "app_name": settings.app_name,
             "is_demo": settings.is_demo,
+            "docs_enabled": docs_enabled(),
+            "csrf_token": csrf_token_for_request(request),
+            "live_signup_enabled": settings.live_signup_enabled,
             "devise": settings.currency,
             "user": user,
             "company": company,

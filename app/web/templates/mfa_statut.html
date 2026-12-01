@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Double authentification</h1>
+    <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité</div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Second facteur actif</span></header>
+  <div class="body">
+    <p><span class="badge badge-green">Activé</span> depuis le {{ confirme_le.strftime('%d/%m/%Y') if confirme_le else '—' }}.</p>
+    <p>Codes de secours restants : <strong>{{ codes_restants }}</strong>. Chaque code est à usage unique.</p>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Désactiver le second facteur</span></header>
+  <form method="post" action="/mfa/desactiver"
+        onsubmit="return confirm('Désactiver la double authentification ? Vos autres sessions seront révoquées.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="body">
+      <label for="password" class="required">Confirmez avec votre mot de passe</label>
+      <input type="password" id="password" name="password" required autocomplete="current-password" style="max-width:320px">
+      <p class="field-help">Opération sensible : journalisée, autres sessions révoquées. Les administrateurs devront se ré-enrôler.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-danger">Désactiver</button>
+    </div>
+  </form>
+</div>
+{% endblock %}
