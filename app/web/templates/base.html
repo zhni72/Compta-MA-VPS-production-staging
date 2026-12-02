@@ -21,8 +21,11 @@
   <div class="user">
     {% if user %}
       <span>{{ user.full_name }}</span>
-      {% set codes = user.role_codes | list %}
-      {% if codes %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes[0], codes[0]) }}</span>{% endif %}
+      {# LAC-IAM-HOTFIX-01 : nom de variable explicite. Un `{% set %}` racine
+         (hors bloc) écrit dans le contexte Jinja et masquerait toute variable
+         homonyme passée par `render()` aux blocs enfants. #}
+      {% set codes_roles = user.role_codes | list %}
+      {% if codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
       <form method="post" action="/deconnexion" class="logout-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="logout-btn" title="Fermer la session">Déconnexion</button>

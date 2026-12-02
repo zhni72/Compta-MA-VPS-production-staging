@@ -11,10 +11,12 @@
 <div class="card">
   <header><span>Conservez ces codes — affichés une seule fois</span></header>
   <div class="body">
-    <div class="alert alert-warning">Notez ces {{ codes | length }} codes dans votre gestionnaire de mots de passe. Chacun est à usage unique et ne sera plus jamais affiché.</div>
+    {# LAC-IAM-HOTFIX-01 : nom de contexte explicite (`mfa_recovery_codes`) —
+       `codes` était masqué par le `{% set %}` racine de base.html. #}
+    <div class="alert alert-warning">Notez ces {{ mfa_recovery_codes | length }} codes dans votre gestionnaire de mots de passe. Chacun est à usage unique et ne sera plus jamais affiché.</div>
     <table class="data">
       <tbody>
-        {% for c in codes %}
+        {% for c in mfa_recovery_codes %}
         <tr><td class="code">{{ c }}</td></tr>
         {% endfor %}
       </tbody>
@@ -22,6 +24,7 @@
   </div>
   <div class="form-actions">
     <a class="btn btn-primary" href="/">J'ai conservé mes codes — continuer</a>
+    <a class="btn" href="/mfa/codes">Gérer mes codes de secours</a>
   </div>
 </div>
 {% endblock %}

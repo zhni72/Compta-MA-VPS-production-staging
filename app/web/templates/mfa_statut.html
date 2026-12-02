@@ -17,6 +17,24 @@
 </div>
 
 <div class="card">
+  <header><span>Renouveler les codes de secours</span></header>
+  <form method="post" action="/mfa/codes/renouveler"
+        onsubmit="return confirm('Renouveler les codes de secours ? Les anciens codes seront immédiatement invalidés.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="body">
+      <p class="field-help">Les codes précédents cessent immédiatement de fonctionner. Les nouveaux codes ne seront affichés qu'une seule fois.</p>
+      <label for="renouveler-password" class="required">Confirmez avec votre mot de passe</label>
+      <input type="password" id="renouveler-password" name="password" required autocomplete="current-password" style="max-width:320px">
+      <label for="renouveler-code" class="required">Code de votre application d'authentification</label>
+      <input type="text" id="renouveler-code" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" style="max-width:160px">
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Renouveler les codes</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
   <header><span>Désactiver le second facteur</span></header>
   <form method="post" action="/mfa/desactiver"
         onsubmit="return confirm('Désactiver la double authentification ? Vos autres sessions seront révoquées.');">

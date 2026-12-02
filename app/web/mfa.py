@@ -6,6 +6,8 @@ Parcours :
   - `/mfa/verifier` : second facteur après mot de passe (cookie d'attente 5 min) ;
   - `/mfa/recuperation` : code de secours à usage unique (même attente) ;
   - `/mfa/desactiver` : retrait du facteur (ré-authentification exigée) ;
+  - `/mfa/codes/renouveler` : renouvellement des codes de secours
+    (ré-authentification + TOTP exigés, anciens codes invalidés) ;
   - `/sessions` : consultation et révocation des sessions actives.
 """
 
@@ -75,6 +77,17 @@ def _destination_sure(next: str | None) -> str:
     if next and next.startswith("/") and not next.startswith("//"):
         return next
     return "/"
+
+
+def _sans_cache(reponse: HTMLResponse) -> HTMLResponse:
+    """Empeche toute mise en cache d'une reponse portant des secrets.
+
+    Un code de secours ne doit jamais rester dans l'historique/cache du
+    navigateur ni dans un intermediaire (LAC-IAM-HOTFIX-01).
+    """
+    reponse.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    reponse.headers["Pragma"] = "no-cache"
+    return reponse
 
 
 # ---------------------------------------------------------------------------
@@ -161,18 +174,105 @@ def confirmer_enrolement(
     enrolement.last_counter = consomme
     # Codes de secours : remplacés à chaque (ré)enrôlement, affichés une fois.
     db.query(RecoveryCode).filter(RecoveryCode.user_id == user.id).delete()
-    codes = totp_service.generate_recovery_codes()
-    for c in codes:
+    codes_secours = totp_service.generate_recovery_codes()
+    for c in codes_secours:
         db.add(RecoveryCode(user_id=user.id, code_hash=totp_service.hash_recovery_code(c)))
     log_action(db, action="MFA_ENROLLED", entity="User", entity_id=user.id,
                user_id=user.id, ip_address=ip)
     db.commit()
     logger.info("mfa.enroler succès user_id=%s ip=%s", user.id, ip)
-    reponse = render(
+    # `mfa_recovery_codes` (et non `codes`) : `base.html` posait un `{% set
+    # codes %}` racine qui masquait ce contexte (LAC-IAM-HOTFIX-01).
+    return _sans_cache(render(
         request, "mfa_codes.html", user=user, company=None,
-        title="Codes de secours", codes=codes,
-    )
-    return reponse
+        title="Codes de secours", mfa_recovery_codes=codes_secours,
+    ))
+
+
+# ---------------------------------------------------------------------------
+# Renouvellement des codes de secours (ADMIN-1 et tout compte enrôlé)
+# ---------------------------------------------------------------------------
+@router.get("/mfa/codes", response_class=HTMLResponse)
+def page_codes_secours(
+    request: Request,
+    user: User = Depends(get_web_user),
+    company: Company | None = Depends(get_web_company),
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """État des codes de secours (jamais leur contenu) + renouvellement."""
+    enrolement = db.get(UserTotp, user.id)
+    if enrolement is None or not enrolement.enabled:
+        return _rediriger("/mfa/enroler", "Activez d'abord la double authentification.",
+                          "error")
+    restants = db.execute(
+        select(RecoveryCode).where(
+            RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None)
+        )
+    ).scalars().all()
+    return _sans_cache(render(
+        request, "mfa_statut.html", user=user, company=company,
+        title="Double authentification", active="",
+        confirme_le=enrolement.confirmed_at, codes_restants=len(restants),
+    ))
+
+
+@router.post("/mfa/codes/renouveler")
+def renouveler_codes_secours(
+    request: Request,
+    password: str = Form(...),
+    code: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_web_user),
+) -> HTMLResponse:
+    """Renouvelle les codes de secours d'un compte déjà enrôlé.
+
+    Trois conditions cumulatives (aucun contournement par SQL) : session web
+    valide avec second facteur passé, mot de passe courant re-fourni, et code
+    TOTP valide non rejoué. Les anciens codes sont invalidés puis les nouveaux
+    sont affichés une seule fois et jamais restitués ensuite.
+    """
+    enrolement = db.get(UserTotp, user.id)
+    if enrolement is None or not enrolement.enabled:
+        return _rediriger("/mfa/enroler", "Activez d'abord la double authentification.",
+                          "error")
+    ip = get_client_ip(request)
+    cle = totp_account_key(user.id)
+    autorise, delai = check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
+    if not autorise:
+        logger.warning("mfa.codes.renouveler rate-limit user_id=%s ip=%s", user.id, ip)
+        reponse = _rediriger("/mfa/codes", "Trop d'essais : réessayez plus tard.", "error")
+        reponse.headers["Retry-After"] = str(delai)
+        return reponse
+    if not verify_password(password, user.password_hash):
+        logger.warning("mfa.codes.renouveler ré-auth refusée user_id=%s ip=%s", user.id, ip)
+        return _rediriger("/mfa/codes", "Mot de passe incorrect.", "error")
+    try:
+        secret = totp_service.decrypt_secret(enrolement.secret_encrypted)
+    except ValueError:
+        logger.error("mfa.codes.renouveler secret illisible user_id=%s", user.id)
+        return _rediriger("/mfa/codes", "Secret illisible : contactez l'administrateur.",
+                          "error")
+    consomme = totp_service.verify_code(secret, code, last_counter=enrolement.last_counter)
+    if consomme is None:
+        logger.warning("mfa.codes.renouveler code invalide user_id=%s ip=%s", user.id, ip)
+        return _rediriger("/mfa/codes", "Code de vérification invalide.", "error")
+    reset_key(db, cle)
+    enrolement.last_counter = consomme
+    # Rotation atomique : anciennes empreintes supprimées, nouvelles créées dans
+    # la même transaction (aucune fenêtre où un ancien code reste valide).
+    invalides = db.query(RecoveryCode).filter(RecoveryCode.user_id == user.id).delete()
+    nouveaux = totp_service.generate_recovery_codes()
+    for c in nouveaux:
+        db.add(RecoveryCode(user_id=user.id, code_hash=totp_service.hash_recovery_code(c)))
+    # Journal d'audit : événement seul, jamais de code ni d'empreinte.
+    log_action(db, action="MFA_RECOVERY_CODES_ROTATED", entity="User", entity_id=user.id,
+               user_id=user.id, payload={"codes_invalides": invalides}, ip_address=ip)
+    db.commit()
+    logger.info("mfa.codes.renouveler succès user_id=%s ip=%s", user.id, ip)
+    return _sans_cache(render(
+        request, "mfa_codes.html", user=user, company=None,
+        title="Codes de secours", mfa_recovery_codes=nouveaux,
+    ))
 
 
 # ---------------------------------------------------------------------------
