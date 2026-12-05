@@ -36,8 +36,16 @@ from app.core.security import verify_password
 from app.db.session import get_db
 from app.models import Company, RecoveryCode, User, UserTotp
 from app.services import totp as totp_service
+from app.services.mfa_recovery import (
+    MfaRecoveryError,
+    authorization_expired,
+    consume_authorization,
+    enrollment_secret,
+    pending_authorization,
+)
 from app.services.sessions import (
     create_session,
+    create_session_after_mfa,
     list_active_sessions,
     revoke_all_user_sessions,
     revoke_session,
@@ -112,30 +120,104 @@ def page_enrolement(
             title="Double authentification", active="",
             confirme_le=enrolement.confirmed_at, codes_restants=len(codes_restants),
         )
-    # Secret d'enrôlement : réutilisé s'il existe (QR stable), sinon créé.
-    if enrolement is None:
-        secret = totp_service.generate_secret()
-        enrolement = UserTotp(
-            user_id=user.id,
-            secret_encrypted=totp_service.encrypt_secret(secret),
-            enabled=False,
-            enrolled_at=_utcnow(),
-            last_counter=-1,
+    # LAC-IAM-02 §S04 : après une réinitialisation administrative, aucun QR code
+    # n'est délivré avant la saisie du code d'autorisation (usage unique).
+    autorisation = pending_authorization(db, user.id)
+    if autorisation is not None:
+        return _sans_cache(render(
+            request, "mfa_autorisation.html", user=user, company=company,
+            title="Ré-enrôlement autorisé", active="",
+            expire_le=autorisation["expires_at"],
+            minutes_restantes=max(1, autorisation["expires_in_seconds"] // 60),
+        ))
+    # Autorisation échue : fail-closed. Sans cette garde, attendre l'expiration
+    # suffirait à retrouver un QR code avec le seul mot de passe — exactement le
+    # défaut que le lot corrige. Seule une nouvelle réinitialisation admin rouvre
+    # l'enrôlement.
+    if authorization_expired(db, user.id):
+        logger.warning(
+            "mfa.enroler autorisation expirée user_id=%s (aucun QR délivré)", user.id
         )
-        db.add(enrolement)
+        return _sans_cache(render(
+            request, "mfa_autorisation.html", user=user, company=company,
+            title="Autorisation expirée", active="", expiree=True,
+            expire_le=None, minutes_restantes=0,
+        ))
+    # Secret d'enrôlement : réutilisé s'il existe (QR stable), sinon créé.
+    secret = enrollment_secret(db, user.id)
+    if secret is None:
+        secret = totp_service.generate_secret()
+        blob = totp_service.encrypt_secret(secret)
+        if enrolement is None:
+            enrolement = UserTotp(
+                user_id=user.id,
+                secret_encrypted=blob,
+                enabled=False,
+                enrolled_at=_utcnow(),
+                last_counter=-1,
+            )
+            db.add(enrolement)
+        else:
+            # Autorisation expirée / secret illisible : état propre et nouveau QR.
+            enrolement.secret_encrypted = blob
+            enrolement.enabled = False
+            enrolement.confirmed_at = None
+            enrolement.last_counter = -1
         db.commit()
         db.refresh(enrolement)
-    else:
-        secret = totp_service.decrypt_secret(enrolement.secret_encrypted)
     import base64 as _b64
 
     secret_b32 = _b64.b32encode(secret).decode("ascii")
     url = totp_service.otpauth_url(user.email, secret_b32)
     qr_b64 = base64.b64encode(totp_service.qr_png_bytes(url)).decode("ascii")
-    return render(
+    return _sans_cache(render(
         request, "mfa_enroler.html", user=user, company=company,
         title="Activer la double authentification", active="",
         qr_data_uri=f"data:image/png;base64,{qr_b64}", secret_manuel=secret_b32,
+    ))
+
+
+@router.post("/mfa/enroler/autoriser")
+def autoriser_reenrolement(
+    request: Request,
+    code: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_enrollment_user),
+) -> RedirectResponse:
+    """Consomme l'autorisation de ré-enrôlement (LAC-IAM-02 §S04).
+
+    Le code est transmis **hors bande** par l'administrateur (jamais par
+    e-mail), valable une seule fois et pendant `MFA_REENROLL_MINUTES`. Une
+    fois accepté, un secret TOTP neuf est installé et le QR code devient
+    consultable : la personne peut alors enrôler son authentificateur.
+    """
+    ip = get_client_ip(request)
+    cle = totp_account_key(user.id)
+    autorise, delai = check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
+    if not autorise:
+        logger.warning("mfa.enroler.autoriser rate-limit user_id=%s ip=%s", user.id, ip)
+        reponse = _rediriger(
+            "/mfa/enroler", "Trop d'essais : réessayez plus tard.", "error"
+        )
+        reponse.headers["Retry-After"] = str(delai)
+        return reponse
+    try:
+        consume_authorization(db, user, code)
+    except MfaRecoveryError as exc:
+        logger.warning(
+            "mfa.enroler.autoriser refusé user_id=%s ip=%s", user.id, ip
+        )
+        return _rediriger("/mfa/enroler", str(exc), "error")
+    reset_key(db, cle)
+    log_action(
+        db, action="MFA_REENROLL_AUTHORIZED", entity="User", entity_id=user.id,
+        user_id=user.id, ip_address=ip,
+    )
+    db.commit()
+    logger.info("mfa.enroler.autoriser succès user_id=%s ip=%s", user.id, ip)
+    return _rediriger(
+        "/mfa/enroler",
+        "Autorisation acceptée : scannez le nouveau QR code, puis confirmez.",
     )
 
 
@@ -145,12 +227,37 @@ def confirmer_enrolement(
     code: str = Form(...),
     db: Session = Depends(get_db),
     user: User = Depends(get_enrollment_user),
-) -> HTMLResponse:
+) -> RedirectResponse:
+    """Confirme le premier code TOTP et fait tourner la session (S01 + S02).
+
+    Deux corrections LAC-IAM-02 :
+
+    - **S01** : la session de transition (`mfa_passed=False`) est révoquée et
+      remplacée par une session `mfa_passed=True`. Auparavant elle survivait à
+      l'enrôlement : `/` la refusait (`MfaRequired`, sous-classe de
+      `SessionRefused`) pendant que `/connexion` la croyait valide → boucle 303.
+    - **S02** : plus aucun code de secours n'est généré ni affiché
+      automatiquement. Ils restent optionnels et se créent à la demande depuis
+      la page Sécurité (mot de passe + TOTP exigés).
+    """
     enrolement = db.get(UserTotp, user.id)
     if enrolement is None:
         return _rediriger("/mfa/enroler", "Recommencez l'enrôlement.", "error")
     if enrolement.enabled:
         return _rediriger("/mfa/enroler", "Second facteur déjà actif.", "info")
+    if pending_authorization(db, user.id) is not None:
+        return _rediriger(
+            "/mfa/enroler",
+            "Saisissez d'abord le code d'autorisation fourni par l'administrateur.",
+            "error",
+        )
+    if authorization_expired(db, user.id):
+        return _rediriger(
+            "/mfa/enroler",
+            "Autorisation de ré-enrôlement expirée : demandez une nouvelle "
+            "réinitialisation à votre administrateur.",
+            "error",
+        )
     ip = get_client_ip(request)
     cle = totp_account_key(user.id)
     autorise, delai = check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
@@ -172,21 +279,29 @@ def confirmer_enrolement(
     enrolement.enabled = True
     enrolement.confirmed_at = _utcnow()
     enrolement.last_counter = consomme
-    # Codes de secours : remplacés à chaque (ré)enrôlement, affichés une fois.
-    db.query(RecoveryCode).filter(RecoveryCode.user_id == user.id).delete()
-    codes_secours = totp_service.generate_recovery_codes()
-    for c in codes_secours:
-        db.add(RecoveryCode(user_id=user.id, code_hash=totp_service.hash_recovery_code(c)))
+    # S02 : aucun code de secours n'est créé ici (opt-in depuis la page Sécurité).
+    # Les codes existants sont conservés : ils ne sont remplacés que par un
+    # renouvellement explicite (mot de passe + TOTP) ou une révocation.
     log_action(db, action="MFA_ENROLLED", entity="User", entity_id=user.id,
-               user_id=user.id, ip_address=ip)
+               user_id=user.id, payload={"codes_secours_generes": 0}, ip_address=ip)
     db.commit()
-    logger.info("mfa.enroler succès user_id=%s ip=%s", user.id, ip)
-    # `mfa_recovery_codes` (et non `codes`) : `base.html` posait un `{% set
-    # codes %}` racine qui masquait ce contexte (LAC-IAM-HOTFIX-01).
-    return _sans_cache(render(
-        request, "mfa_codes.html", user=user, company=None,
-        title="Codes de secours", mfa_recovery_codes=codes_secours,
-    ))
+    # S01 : rotation atomique de la session (transition -> session validée MFA).
+    jeton, revoquees = create_session_after_mfa(
+        db, user, ip=ip, user_agent=request.headers.get("user-agent", ""),
+        reason="mfa_enrollment_completed",
+    )
+    logger.info(
+        "mfa.enroler succès user_id=%s ip=%s sessions_rotation=%s",
+        user.id, ip, revoquees,
+    )
+    reponse = _rediriger(
+        "/",
+        "Second facteur activé. Pensez à générer des codes de secours depuis "
+        "votre page Sécurité.",
+    )
+    clear_mfa_pending_cookie(reponse)
+    login_user(reponse, jeton)
+    return reponse
 
 
 # ---------------------------------------------------------------------------
@@ -503,9 +618,13 @@ def qr_enrolement(
     enrolement = db.get(UserTotp, user.id)
     if enrolement is None or enrolement.enabled:
         return Response("Introuvable", status_code=404)
-    try:
-        secret = totp_service.decrypt_secret(enrolement.secret_encrypted)
-    except ValueError:
+    if pending_authorization(db, user.id) is not None:
+        # Aucun secret n'existe encore : le QR n'est délivré qu'après autorisation.
+        return Response("Autorisation de ré-enrôlement requise", status_code=409)
+    if authorization_expired(db, user.id):
+        return Response("Autorisation de ré-enrôlement expirée", status_code=409)
+    secret = enrollment_secret(db, user.id)
+    if secret is None:
         return Response("Secret illisible", status_code=410)
     import base64 as _b64
 

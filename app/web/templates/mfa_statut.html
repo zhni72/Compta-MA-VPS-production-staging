@@ -12,24 +12,33 @@
   <header><span>Second facteur actif</span></header>
   <div class="body">
     <p><span class="badge badge-green">Activé</span> depuis le {{ confirme_le.strftime('%d/%m/%Y') if confirme_le else '—' }}.</p>
+    {% if codes_restants %}
     <p>Codes de secours restants : <strong>{{ codes_restants }}</strong>. Chaque code est à usage unique.</p>
+    {% else %}
+    <p class="field-help">Aucun code de secours actif. Ils sont facultatifs : générez-en ci-dessous si vous souhaitez pouvoir vous connecter sans votre téléphone.</p>
+    {% endif %}
   </div>
 </div>
 
+{# LAC-IAM-02 §S02 : génération des codes de secours à la demande (opt-in). #}
 <div class="card">
-  <header><span>Renouveler les codes de secours</span></header>
+  <header><span>{{ 'Renouveler les codes de secours' if codes_restants else 'Générer des codes de secours' }}</span></header>
   <form method="post" action="/mfa/codes/renouveler"
-        onsubmit="return confirm('Renouveler les codes de secours ? Les anciens codes seront immédiatement invalidés.');">
+        onsubmit="return confirm('{{ 'Renouveler les codes de secours ? Les anciens codes seront immédiatement invalidés.' if codes_restants else 'Générer 10 codes de secours à usage unique ?' }}');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="body">
+      {% if codes_restants %}
       <p class="field-help">Les codes précédents cessent immédiatement de fonctionner. Les nouveaux codes ne seront affichés qu'une seule fois.</p>
+      {% else %}
+      <p class="field-help">10 codes à usage unique seront créés et affichés une seule fois. Conservez-les dans votre gestionnaire de mots de passe.</p>
+      {% endif %}
       <label for="renouveler-password" class="required">Confirmez avec votre mot de passe</label>
       <input type="password" id="renouveler-password" name="password" required autocomplete="current-password" style="max-width:320px">
       <label for="renouveler-code" class="required">Code de votre application d'authentification</label>
       <input type="text" id="renouveler-code" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" style="max-width:160px">
     </div>
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Renouveler les codes</button>
+      <button type="submit" class="btn btn-primary">{{ 'Renouveler les codes' if codes_restants else 'Générer les codes' }}</button>
     </div>
   </form>
 </div>

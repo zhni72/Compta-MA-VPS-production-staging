@@ -134,6 +134,7 @@ from app.web.deps import (
     SESSION_COOKIE,
     NotAuthorized,
     clear_mfa_pending_cookie,
+    etat_session_web,
     exiger_ecriture,
     format_amount,
     get_web_company,
@@ -203,11 +204,51 @@ def selected_fiscal_year(db: Session, company: Company, year: int) -> FiscalYear
 # ---------------------------------------------------------------------------
 # Connexion / deconnexion
 # ---------------------------------------------------------------------------
+def destination_interne(next: str | None) -> str:
+    """Garde-fou open-redirect : seules les destinations internes sont honorées."""
+    destination = next or "/"
+    if not destination.startswith("/") or destination.startswith("//"):
+        return "/"
+    return destination
+
+
 @router.get("/connexion", response_class=HTMLResponse)
-def page_connexion(request: Request, next: str = "/") -> HTMLResponse:
+def page_connexion(
+    request: Request, next: str = "/", db: Session = Depends(get_db)
+) -> HTMLResponse:
+    """Écran de connexion — la session est VALIDÉE, pas seulement détectée.
+
+    LAC-IAM-02 §S01 (défaut corrigé) : la présence du cookie `compta_session`
+    était assimilée à une authentification. Après l'enrôlement MFA, la session
+    de transition (`mfa_passed=False`) restait en place :
+
+        GET /                 → 303 /connexion?next=/   (MfaRequired)
+        GET /connexion        → 303 /                   (cookie présent)
+        GET /                 → …                       (boucle infinie)
+
+    Désormais : session valide → redirection ; session inutilisable (révoquée,
+    expirée, second facteur non validé) → cookie purgé + formulaire affiché.
+    """
+    destination = destination_interne(next)
+    etat = etat_session_web(request, db)
+    if etat == "ok":
+        return RedirectResponse(destination, status_code=303)
+    if etat == "enroll":
+        return RedirectResponse("/mfa/enroler", status_code=303)
+    contexte: dict[str, str] = {
+        "title": "Connexion",
+        "next_url": destination,
+    }
+    if etat == "mfa":
+        contexte["msg"] = (
+            "Connexion incomplète : reconnectez-vous et saisissez votre second facteur."
+        )
+        contexte["level"] = "warning"
+    reponse = render(request, "login.html", **contexte)
     if request.cookies.get(SESSION_COOKIE):
-        return RedirectResponse(next or "/", status_code=303)
-    return render(request, "login.html", title="Connexion", next_url=next)
+        # Cookie refusé : purge navigateur systématique (coupe toute boucle).
+        reponse.delete_cookie(SESSION_COOKIE, path="/")
+    return reponse
 
 
 @router.post("/connexion")
@@ -276,9 +317,7 @@ def connexion(
         user.password_hash = hash_password(password)
         db.commit()
     # Garde-fou open-redirect : seules les redirections internes sont honorées.
-    destination = next or "/"
-    if not destination.startswith("/") or destination.startswith("//"):
-        destination = "/"
+    destination = destination_interne(next)
     # MFA : second facteur avant toute session (cookie d'attente 5 min).
     if mfa_enrolled(db, user.id):
         response = redirect_to("/mfa/verifier?next=" + destination, "", "info")
@@ -1975,41 +2014,114 @@ def reinitialiser_mfa_compte(
     request: Request,
     user_id: int,
     reauth_password: str = Form(...),
+    reauth_code: str = Form(""),
+    motif: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
-) -> RedirectResponse:
+) -> HTMLResponse:
+    """Réinitialisation MFA administrée par un ADMIN / SUPERADMIN (LAC-IAM-02 §S03/S04).
+
+    Garanties cumulatives :
+
+    - **ré-authentification** de l'administrateur : mot de passe re-fourni et,
+      si son propre second facteur est actif, code TOTP valide non rejoué ;
+    - **périmètre** : jamais son propre compte (page Sécurité), jamais un
+      SUPERADMIN quand on n'est pas soi-même SUPERADMIN ;
+    - **motif obligatoire** (≥ 10 caractères), journalisé ;
+    - **révocation atomique** : secret TOTP remplacé, codes de secours
+      supprimés, sessions fermées, dans une seule transaction ;
+    - **autorisation de ré-enrôlement à usage unique** affichée une seule fois
+      à l'administrateur, qui la transmet hors bande. Sans elle, aucun nouveau
+      QR code ne peut être obtenu : le ré-enrôlement ne dépend plus du seul mot
+      de passe (fermeture du défaut constaté après suppression en base).
+    """
     from app.core.audit import log_action
-    from app.models import RecoveryCode, UserTotp
+
+    from app.services.mfa_recovery import (
+        MfaRecoveryError,
+        issue_authorization,
+        valider_motif,
+        verify_actor_totp,
+    )
 
     if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
         raise NotAuthorized()
-    # Ré-authentification exigée (opération sensible, anti-verrouillage audité).
     if not verify_password(reauth_password or "", user.password_hash):
+        logger.warning(
+            "mfa.reset_admin ré-auth refusée admin_id=%s cible=%s",
+            user.id, user_id,
+        )
         return redirect_to(
             "/parametres/utilisateurs",
             "Réinitialisation MFA refusée : confirmez avec votre mot de passe.",
             "error",
         )
+    if user.id == user_id:
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Réinitialisez votre propre second facteur depuis la page Sécurité.",
+            "error",
+        )
+    try:
+        motif_ok = valider_motif(motif)
+    except MfaRecoveryError as exc:
+        return redirect_to("/parametres/utilisateurs", str(exc), "error")
+    if not verify_actor_totp(db, user, reauth_code):
+        db.rollback()
+        logger.warning("mfa.reset_admin code TOTP invalide admin_id=%s", user.id)
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Code de vérification invalide : réinitialisation refusée.",
+            "error",
+        )
     cible = db.get(User, user_id)
     if cible is None:
         return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
-    enrolement = db.get(UserTotp, user_id)
-    if enrolement is not None:
-        db.delete(enrolement)
-    db.query(RecoveryCode).filter(RecoveryCode.user_id == user_id).delete()
-    revoquees = revoke_all_user_sessions(db, user_id, "mfa_reset_by_admin")
+    if cible.is_superadmin and not user.is_superadmin:
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Seul un superadministrateur peut réinitialiser un superadministrateur.",
+            "error",
+        )
+    autorisation = issue_authorization(
+        db, cible, issued_by=f"user:{user.id}", source="web", motif=motif_ok
+    )
     _notifier_changement(
         db, cible,
-        "Votre second facteur a été réinitialisé par l'administrateur : "
-        "reconnectez-vous pour vous ré-enrôler.",
+        "Votre second facteur a été réinitialisé par un administrateur. "
+        "Vos sessions sont fermées et vos codes de secours ne sont plus valables. "
+        "Demandez le code d'autorisation de ré-enrôlement à votre administrateur "
+        "(communication hors e-mail), puis reconnectez-vous.",
     )
-    log_action(db, action="MFA_RESET_BY_ADMIN", entity="User", entity_id=user_id,
-               user_id=user.id, payload={"sessions_revoquees": revoquees},
-               ip_address=get_client_ip(request))
+    # Journal : action, périmètre et motif — jamais de secret ni de code.
+    log_action(
+        db, action="MFA_RESET_BY_ADMIN", entity="User", entity_id=cible.id,
+        user_id=user.id,
+        payload={
+            "motif": motif_ok,
+            "sessions_revoquees": autorisation.sessions_revoquees,
+            "codes_revoques": autorisation.codes_revoques,
+            "autorisation_expire_le": autorisation.expires_at.isoformat(timespec="seconds"),
+        },
+        ip_address=get_client_ip(request),
+    )
     db.commit()
-    return redirect_to(
-        "/parametres/utilisateurs", f"MFA réinitialisée pour {cible.email}.", "info"
+    logger.info(
+        "mfa.reset_admin succès admin_id=%s cible_id=%s sessions=%s codes=%s",
+        user.id, cible.id, autorisation.sessions_revoquees,
+        autorisation.codes_revoques,
     )
+    reponse = render(
+        request, "mfa_reinitialisation.html", user=user, company=None,
+        title="Réinitialisation MFA", active="utilisateurs",
+        cible=cible, autorisation=autorisation.code,
+        expire_le=autorisation.expires_at, motif=motif_ok,
+        codes_revoques=autorisation.codes_revoques,
+        sessions_revoquees=autorisation.sessions_revoquees,
+    )
+    reponse.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    reponse.headers["Pragma"] = "no-cache"
+    return reponse
 
 
 # ---------------------------------------------------------------------------

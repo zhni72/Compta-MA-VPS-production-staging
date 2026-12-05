@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Réinitialisation MFA — {{ cible.email }}</h1>
+    <div class="breadcrumb">
+      <a href="/">Accueil</a> &middot; <a href="/parametres/utilisateurs">Utilisateurs</a> &middot; Autorisation de ré-enrôlement
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Code d'autorisation — affiché une seule fois</span></header>
+  <div class="body">
+    <div class="alert alert-warning">
+      Transmettez ce code à <strong>{{ cible.full_name or cible.email }}</strong> par un canal
+      <strong>hors bande</strong> (téléphone, remise en main propre). Il n'est jamais envoyé par
+      e-mail, n'est plus jamais affiché et ne peut servir qu'une seule fois.
+    </div>
+    <p class="code" style="word-break:break-all; font-size:1.1rem">{{ autorisation }}</p>
+    <p class="field-help">
+      Valable jusqu'au <strong>{{ expire_le.strftime('%d/%m/%Y à %H:%M') }}</strong> UTC.
+      Passé ce délai, l'autorisation expire et une nouvelle réinitialisation est nécessaire.
+    </p>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Effets de la réinitialisation</span></header>
+  <div class="body">
+    <ul>
+      <li>Ancien secret TOTP retiré et codes de secours supprimés
+          ({{ codes_revoques }} code(s) invalidé(s)).</li>
+      <li>Sessions fermées : {{ sessions_revoquees }} session(s) révoquée(s).</li>
+      <li>Le compte reste actif mais aucun second facteur n'est utilisable tant que
+          l'autorisation n'est pas consommée.</li>
+      <li>Opération journalisée (action <code>MFA_RESET_BY_ADMIN</code>) avec le motif saisi ;
+          ni le secret ni le code d'autorisation n'y figurent.</li>
+    </ul>
+    <p class="field-help">Motif enregistré : {{ motif }}</p>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="/parametres/utilisateurs">J'ai transmis le code — retour aux utilisateurs</a>
+  </div>
+</div>
+{% endblock %}

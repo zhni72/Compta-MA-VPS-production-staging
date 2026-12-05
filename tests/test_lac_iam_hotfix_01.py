@@ -14,6 +14,14 @@ Les tests ci-dessous vérifient le rendu **HTML réel** (et non le contexte
 Python), l'absence de substitution par les rôles, la présence d'un mécanisme de
 renouvellement sécurisé et les contrôles de sécurité associés.
 Ne rejoue pas les audits historiques non impactés.
+
+**Mise à jour LAC-IAM-02 §S02** : les codes de secours ne sont plus générés ni
+affichés à l'enrôlement — ils sont **strictement optionnels** et créés à la
+demande (mot de passe + TOTP) depuis la page Sécurité. Le contrat de rendu de ce
+hotfix est donc exercé sur l'écran d'**émission à la demande**
+(`/mfa/codes/renouveler`), qui réutilise `mfa_codes.html` : la garantie testée
+(10 codes distincts réellement rendus, jamais substitués par les codes de rôle,
+empreintes seules en base) reste identique.
 """
 
 from __future__ import annotations
@@ -71,8 +79,18 @@ def _empreintes(db: Session, user_id: int, *, usage: bool = False) -> set[str]:
     return {ligne.code_hash for ligne in db.execute(requete).scalars()}
 
 
-def _enroler(client, db: Session, user: User) -> tuple[bytes, list[str], str]:
-    """Parcourt l'enrôlement web réel et retourne (secret, codes, HTML)."""
+def _enroler(
+    client, db: Session, user: User, *, generer_codes: bool = True
+) -> tuple[bytes, list[str], str]:
+    """Parcourt l'enrôlement web réel puis, au besoin, l'émission opt-in.
+
+    LAC-IAM-02 §S02 : `POST /mfa/enroler/confirmer` n'affiche plus aucun code
+    (comportement volontairement modifié) et **tourne la session** (S01). Les
+    codes de secours sont donc demandés explicitement à
+    `/mfa/codes/renouveler`, qui exige mot de passe + TOTP non rejoué.
+
+    Retourne `(secret, codes, HTML)` ; `codes` est vide si `generer_codes=False`.
+    """
     _connecter(client)
     assert client.get("/mfa/enroler").status_code == 200
     enrolement = db.get(UserTotp, user.id)
@@ -82,8 +100,20 @@ def _enroler(client, db: Session, user: User) -> tuple[bytes, list[str], str]:
         "/mfa/enroler/confirmer", data={"code": _code_courant(secret)},
         follow_redirects=False,
     )
-    assert reponse.status_code == 200, reponse.text
-    return secret, _codes_affiches(reponse.text), reponse.text
+    # S01 : redirection vers l'accueil (plus de retour 200 sur la page d'état),
+    # la session de transition étant remplacée par une session validée MFA.
+    assert reponse.status_code == 303, reponse.text
+    db.expire_all()
+    # S02 : aucun code de secours créé automatiquement à l'enrôlement.
+    assert _empreintes(db, user.id) == set()
+    if not generer_codes:
+        return secret, [], ""
+    _autoriser_nouveau_pas(db, user)
+    emission = _renouveler(
+        client, {"password": MOT_DE_PASSE, "code": _code_courant(secret)}
+    )
+    assert emission.status_code == 200, emission.text
+    return secret, _codes_affiches(emission.text), emission.text
 
 
 def _autoriser_nouveau_pas(db: Session, user: User) -> None:
@@ -110,7 +140,19 @@ def _renouveler(client, data: dict, **kwargs):
 # 1-6. Rendu des codes de secours (défaut LAC-DEMO-08)
 # ---------------------------------------------------------------------------
 class TestRenduCodesSecours:
-    def test_enrolement_affiche_dix_codes_distincts(self, client, db: Session, ctx: dict):
+    def test_enrolement_n_affiche_et_ne_cree_aucun_code(self, client, db: Session,
+                                                        ctx: dict):
+        """LAC-IAM-02 §S02 : l'enrôlement ne produit plus de codes de secours."""
+        _, codes, _ = _enroler(client, db, ctx["user"], generer_codes=False)
+        assert codes == []
+        assert _empreintes(db, ctx["user"].id) == set()
+        page = client.get("/mfa/codes")
+        assert page.status_code == 200
+        assert _codes_affiches(page.text) == []
+        assert "Générer les codes" in page.text
+
+    def test_generation_sur_demande_affiche_dix_codes_distincts(self, client, db: Session,
+                                                               ctx: dict):
         _, codes, html = _enroler(client, db, ctx["user"])
         assert len(codes) == 10, html[-2000:]
         assert len(set(codes)) == 10
@@ -142,12 +184,13 @@ class TestRenduCodesSecours:
 
     def test_affichage_unique_pas_de_restitution(self, client, db: Session, ctx: dict):
         _, codes, _ = _enroler(client, db, ctx["user"])
-        statut = client.get("/mfa/enroler")
+        statut = client.get("/mfa/codes")
         assert statut.status_code == 200
         for code in codes:
             assert code not in statut.text
         assert "10" in statut.text  # compteur de codes restants
-        # Nouvelle confirmation : refusée, aucun code réaffiché.
+        # Nouvelle confirmation : refusée (second facteur déjà actif), aucun code
+        # réaffiché et la session reste valide (pas de retour à l'enrôlement).
         reponse = client.post("/mfa/enroler/confirmer", data={"code": "000000"},
                               follow_redirects=False)
         assert reponse.status_code == 303
@@ -215,7 +258,10 @@ class TestRenouvellementCodesSecours:
         _autoriser_nouveau_pas(db, ctx["user"])
         reponse = _renouveler(client, {"password": MOT_DE_PASSE,
                                        "code": _code_courant(secret)})
-        cible = _codes_affiches(reponse.text)[0]
+        assert reponse.status_code == 200, reponse.text[-1500:]
+        nouveaux = _codes_affiches(reponse.text)
+        assert len(nouveaux) == 10, reponse.text[-1500:]
+        cible = nouveaux[0]
 
         def _tentative(c):
             client.cookies.clear()
@@ -232,16 +278,25 @@ class TestRenouvellementCodesSecours:
 
     def test_renouvellement_trace_en_audit_sans_secret(self, client, db: Session,
                                                        ctx: dict):
+        def _rotations() -> list[AuditLog]:
+            return list(db.execute(
+                select(AuditLog)
+                .where(AuditLog.action == "MFA_RECOVERY_CODES_ROTATED")
+                .order_by(AuditLog.id)
+            ).scalars())
+
         secret, _, _ = _enroler(client, db, ctx["user"])
+        # L'émission opt-in du helper a déjà produit une rotation : on mesure le
+        # delta pour rester insensible au nombre d'émissions précédentes.
+        avant = len(_rotations())
         _autoriser_nouveau_pas(db, ctx["user"])
         reponse = _renouveler(client, {"password": MOT_DE_PASSE,
                                        "code": _code_courant(secret)})
         nouveaux = _codes_affiches(reponse.text)
-        evenements = db.execute(
-            select(AuditLog).where(AuditLog.action == "MFA_RECOVERY_CODES_ROTATED")
-        ).scalars().all()
-        assert len(evenements) == 1
-        trace = f"{evenements[0].payload_json}{evenements[0].action}"
+        db.expire_all()
+        evenements = _rotations()
+        assert len(evenements) == avant + 1
+        trace = f"{evenements[-1].payload_json}{evenements[-1].action}"
         for code in nouveaux:
             assert code not in trace
             assert totp_service.hash_recovery_code(code) not in trace

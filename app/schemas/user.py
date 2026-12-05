@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -34,6 +36,27 @@ class MfaRecover(BaseModel):
 
     mfa_token: str = Field(..., min_length=10)
     recovery_code: str = Field(..., min_length=8, max_length=64)
+
+
+class MfaResetRequest(BaseModel):
+    """Réinitialisation MFA administrée : motif obligatoire (LAC-IAM-02 §S03)."""
+
+    motif: str = Field("", max_length=200)
+
+
+class MfaResetResult(BaseModel):
+    """Autorisation de ré-enrôlement à usage unique (affichée une seule fois).
+
+    Le code est destiné à être transmis **hors bande** par l'administrateur :
+    il n'est jamais journalisé, jamais envoyé par e-mail, jamais re-affiché.
+    """
+
+    user_id: int
+    authorization_code: str
+    expires_at: datetime
+    motif: str
+    sessions_revoquees: int
+    codes_revoques: int
 
 
 class UserRead(BaseModel):

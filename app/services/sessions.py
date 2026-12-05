@@ -126,6 +126,29 @@ def create_session(
     )
 
 
+def create_session_after_mfa(
+    db: Session,
+    user: User,
+    *,
+    ip: str = "",
+    user_agent: str = "",
+    reason: str = "mfa_transition",
+) -> tuple[str, int]:
+    """Rotation de session à l'issue de la validation / de l'enrôlement MFA.
+
+    LAC-IAM-02 §S01 : la session de transition (`mfa_passed=False`) ne doit
+    jamais survivre au second facteur. Toutes les sessions du compte sont
+    révoquées puis une nouvelle session `mfa_passed=True` est créée dans la
+    même transaction : l'ancien jeton cesse immédiatement d'être valide, même
+    s'il reste présent dans un navigateur (cookie résiduel).
+
+    Retourne `(jeton, nombre_de_sessions_revoquées)`.
+    """
+    revoquees = revoke_all_user_sessions(db, user.id, reason, commit=False)
+    jeton = create_session(db, user, ip=ip, user_agent=user_agent, mfa_passed=True)
+    return jeton, revoquees
+
+
 def create_mfa_pending_token(user: User) -> str:
     """Jeton d'attente MFA (5 min, `scope=mfa`, sans session)."""
     return create_access_token(
@@ -219,9 +242,18 @@ def revoke_session(db: Session, jti: str, reason: str = "logout") -> bool:
 
 
 def revoke_all_user_sessions(
-    db: Session, user_id: int, reason: str, *, except_jti: str | None = None
+    db: Session,
+    user_id: int,
+    reason: str,
+    *,
+    except_jti: str | None = None,
+    commit: bool = True,
 ) -> int:
-    """Révoque toutes les sessions d'un utilisateur (suspension, mot de passe...)."""
+    """Révoque toutes les sessions d'un utilisateur (suspension, mot de passe...).
+
+    `commit=False` laisse l'appelant valider une transaction unique (révocation
+    + état d'attente / nouvelle session dans le même commit).
+    """
     now = _now()
     query = select(UserSession).where(
         UserSession.user_id == user_id, UserSession.revoked_at.is_(None)
@@ -233,7 +265,10 @@ def revoke_all_user_sessions(
         row.revoked_at = now
         row.revoked_reason = reason[:120]
         count += 1
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return count
 
 

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Ré-enrôlement du second facteur</h1>
+    <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité &middot; Autorisation requise</div>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>{{ 'Autorisation expirée' if expiree else "Code d'autorisation à usage unique" }}</span></header>
+  {% if expiree %}
+  <div class="body">
+    <div class="alert alert-error">
+      L'autorisation de ré-enrôlement a expiré : aucun QR code ne peut être délivré.
+      Demandez une nouvelle réinitialisation de votre second facteur à votre administrateur
+      (page Utilisateurs), puis saisissez le nouveau code qu'il vous transmettra hors bande.
+    </div>
+    <p class="field-help">
+      Par sécurité, attendre l'expiration ne rouvre jamais l'enrôlement : le compte reste
+      sans second facteur utilisable jusqu'à la prochaine autorisation administrative.
+    </p>
+  </div>
+  {% else %}
+  <form method="post" action="/mfa/enroler/autoriser">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="body">
+      <div class="alert alert-warning">
+        La double authentification de votre compte a été réinitialisée par un administrateur.
+        Aucun QR code n'est délivré avant l'acceptation de l'autorisation de ré-enrôlement.
+      </div>
+      <p class="field-help">
+        Ce code vous est communiqué par votre administrateur
+        <strong>hors de ce site</strong> (téléphone, remise en main propre, canal du support).
+        Il n'est jamais envoyé par e-mail, il ne vaut qu'une seule fois et expire le
+        <strong>{{ expire_le.strftime('%d/%m/%Y à %H:%M') }}</strong>
+        (environ {{ minutes_restantes }} minute(s)).
+      </p>
+      <label for="code-autorisation" class="required">Code d'autorisation</label>
+      <input type="text" id="code-autorisation" name="code" required autocomplete="off"
+             spellcheck="false" style="max-width:420px" placeholder="ex. 8fK2x-QdV7...">
+      <p class="field-help">Sans ce code, aucun secret nouveau ne peut être installé sur votre compte.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Valider l'autorisation</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <header><span>Ce que cela implique</span></header>
+  <div class="body">
+    <p class="field-help">
+      Votre ancien secret TOTP et vos anciens codes de secours ne sont plus valables.
+      Vos sessions actives ont été fermées. Après validation de l'autorisation, scannez
+      le nouveau QR code avec votre application d'authentification puis confirmez avec
+      le premier code affiché.
+    </p>
+  </div>
+</div>
+{% endblock %}

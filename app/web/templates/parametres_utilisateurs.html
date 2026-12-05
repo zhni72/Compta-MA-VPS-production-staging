@@ -58,10 +58,15 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small" title="Fermer toutes ses sessions">Sessions</button>
             </form>
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline"
-                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Ses sessions seront fermées.');">
+            {# LAC-IAM-02 §S03 : ré-initialisation MFA administrée — ré-authentification
+               (mot de passe + code TOTP si le compte admin est enrôlé) et motif
+               obligatoire ; un code d'autorisation à usage unique est affiché ensuite. #}
+            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline-block; white-space:normal; margin-top:4px"
+                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Son secret TOTP et ses codes de secours seront supprimés et ses sessions fermées. Un code d\'autorisation à usage unique sera affiché.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px">
+              <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px" autocomplete="current-password">
+              <input type="text" name="reauth_code" placeholder="Code TOTP (si actif)" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width:130px">
+              <input type="text" name="motif" placeholder="Motif (10 car. min.)" required minlength="10" maxlength="200" style="width:150px">
               <button type="submit" class="btn btn-small btn-danger">Reset MFA</button>
             </form>
             {% else %}

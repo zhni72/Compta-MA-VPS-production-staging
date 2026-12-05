@@ -35,7 +35,15 @@ from app.services.sessions import (
     mfa_enrolled,
 )
 from app.models import RecoveryCode, Role, User, UserTotp
-from app.schemas import MfaRecover, MfaVerify, Token, UserCreate, UserRead
+from app.schemas import (
+    MfaRecover,
+    MfaResetRequest,
+    MfaResetResult,
+    MfaVerify,
+    Token,
+    UserCreate,
+    UserRead,
+)
 
 router = APIRouter(prefix="/auth", tags=["authentification"])
 
@@ -305,22 +313,35 @@ def mfa_recover(
 
 
 @router.post(
-    "/users/{user_id}/mfa/reset", status_code=status.HTTP_204_NO_CONTENT,
+    "/users/{user_id}/mfa/reset",
+    response_model=MfaResetResult,
     summary="Réinitialiser la MFA d'un utilisateur (administrateur, audité)",
 )
 def mfa_reset(
     user_id: int,
     request: Request,
+    payload: MfaResetRequest | None = None,
     db: Session = Depends(get_db),
     session_data: tuple = Depends(get_current_session_user),
-) -> None:
-    """Supprime l'enrôlement TOTP + codes, révoque les sessions (transition).
+) -> MfaResetResult:
+    """Invalide le secret TOTP et les codes de secours, révoque les sessions,
+    puis émet une autorisation de ré-enrôlement à usage unique transmise hors
+    bande par l'administrateur (LAC-IAM-02 §S03/S04).
 
-    Opération sensible : rôle ADMIN + session MFA fraîche + journalisation.
-    L'utilisateur visé devra se ré-enrôler (transition anti-verrouillage).
+    Sans ce code, la page d'enrôlement refuse d'afficher un QR code : un tiers
+    qui ne connaîtrait que le mot de passe ne peut plus ré-enrôler le compte.
+
+    Opération sensible : rôle ADMIN + session MFA fraîche + motif obligatoire +
+    périmètre (jamais son propre compte, SUPERADMIN réservé au SUPERADMIN).
+    L'utilisateur visé se ré-enrôle avec le code reçu hors bande.
     """
     from app.core.audit import log_action
-    from app.services.sessions import revoke_all_user_sessions
+
+    from app.services.mfa_recovery import (
+        MfaRecoveryError,
+        issue_authorization,
+        valider_motif,
+    )
 
     auteur, ligne_session = session_data
     if not (auteur.is_superadmin or "ADMIN" in auteur.role_codes):
@@ -334,19 +355,52 @@ def mfa_reset(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Utilisateur introuvable"
         )
-    enrolement = db.get(UserTotp, user_id)
-    if enrolement is not None:
-        db.delete(enrolement)
-    db.query(RecoveryCode).filter(RecoveryCode.user_id == user_id).delete()
-    revoquees = revoke_all_user_sessions(db, user_id, "mfa_reset_by_admin")
+    if auteur.id == user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Réinitialisez votre propre second facteur depuis la page Sécurité.",
+        )
+    try:
+        motif = valider_motif(payload.motif if payload is not None else "")
+    except MfaRecoveryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    if cible.is_superadmin and not auteur.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Seul un superadministrateur peut réinitialiser "
+                "un superadministrateur."
+            ),
+        )
+    autorisation = issue_authorization(
+        db, cible, issued_by=f"user:{auteur.id}", source="api", motif=motif
+    )
     log_action(
         db, action="MFA_RESET_BY_ADMIN", entity="User", entity_id=user_id,
-        user_id=auteur.id, payload={"sessions_revoquees": revoquees},
+        user_id=auteur.id,
+        payload=dict(
+            motif=motif,
+            sessions_revoquees=autorisation.sessions_revoquees,
+            codes_revoques=autorisation.codes_revoques,
+            autorisation_expire_le=autorisation.expires_at.isoformat(
+                timespec="seconds"
+            ),
+        ),
         ip_address=get_client_ip(request),
     )
     db.commit()
     logger.info(
         "auth.mfa.reset admin_id=%s cible_id=%s sessions=%s",
-        auteur.id, user_id, revoquees,
+        auteur.id, user_id, autorisation.sessions_revoquees,
+        autorisation.codes_revoques,
     )
-    return None
+    return MfaResetResult(
+        user_id=user_id,
+        authorization_code=autorisation.code,
+        expires_at=autorisation.expires_at,
+        motif=motif,
+        sessions_revoquees=autorisation.sessions_revoquees,
+        codes_revoques=autorisation.codes_revoques,
+    )

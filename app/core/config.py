@@ -149,6 +149,9 @@ class Settings(BaseSettings):
     # DISTINCTE de SECRET_KEY, hors dépôt, requise en production/exposition.
     # Générer : python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
     mfa_encryption_key: str | None = None
+    # Validité de l'autorisation de ré-enrôlement MFA émise par un administrateur
+    # (LAC-IAM-02 §S04) : usage unique, transmise hors bande, expiration courte.
+    mfa_reenroll_minutes: int = 60
 
     # --- Messagerie transactionnelle (LAC-IAM-01 §7) ---------------------------
     # Simulation par défaut (dev/test : aucun envoi réel, outbox consultable).

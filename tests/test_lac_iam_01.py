@@ -29,6 +29,7 @@ from app.models import (
     OUTBOX_PENDING,
     OUTBOX_SENT,
     AccountRequest,
+    AuditLog,
     EmailOutbox,
     RateCounter,
     RecoveryCode,
@@ -39,6 +40,7 @@ from app.models import (
 from app.services import account_requests as parcours
 from app.services import mail_content, mailer, totp as totp_service
 from app.services.account_requests import AccountFlowError
+from app.services.mfa_recovery import pending_authorization
 from app.services.sessions import (
     AccountBlocked,
     MfaRequired,
@@ -299,14 +301,18 @@ class TestMfaWeb:
             "/mfa/enroler/confirmer", data={"code": _code_courant(secret)},
             follow_redirects=False,
         )
-        assert reponse.status_code == 200  # codes affichés une fois
-        assert "usage unique" in reponse.text
-        db.refresh(enrolement)
+        # LAC-IAM-02 §S01 : la session de transition est remplacée par une
+        # session `mfa_passed=True` (303 vers l'accueil, plus de boucle 303).
+        assert reponse.status_code == 303, reponse.text
+        assert reponse.headers["location"].startswith("/")
+        db.expire_all()
+        enrolement = db.get(UserTotp, ctx["user"].id)
         assert enrolement.enabled and enrolement.last_counter >= 0
-        restants = db.query(RecoveryCode).filter(
-            RecoveryCode.user_id == ctx["user"].id, RecoveryCode.used_at.is_(None)
-        ).count()
-        assert restants == 10
+        # LAC-IAM-02 §S02 : codes de secours optionnels — aucun n'est créé ici.
+        assert db.query(RecoveryCode).filter(
+            RecoveryCode.user_id == ctx["user"].id
+        ).count() == 0
+        assert client.get("/").status_code == 200  # session utilisable
 
     def test_enrolement_code_invalide(self, client, db: Session, ctx: dict):
         _connecter(client)
@@ -444,10 +450,33 @@ class TestMfaApi:
         db.commit()
         _activer_mfa(db, cible)
         create_session(db, cible)
-        reponse = client.post(f"/api/auth/users/{cible.id}/mfa/reset", headers=auth_headers)
-        assert reponse.status_code == 204, reponse.text
-        assert db.get(UserTotp, cible.id) is None
+        reponse = client.post(
+            f"/api/auth/users/{cible.id}/mfa/reset", headers=auth_headers,
+            json={"motif": "Telephone perdu : controle du support"},
+        )
+        # LAC-IAM-02 §S03/S04 : la réponse porte l'autorisation à usage unique
+        # (le code n'est ni journalisé, ni envoyé par e-mail, ni rejouable).
+        assert reponse.status_code == 200, reponse.text
+        corps = reponse.json()
+        assert corps["user_id"] == cible.id
+        assert corps["authorization_code"] and len(corps["authorization_code"]) >= 20
+        assert corps["expires_at"]
+        assert corps["sessions_revoquees"] == 1
+        db.expire_all()
         assert list_active_sessions(db, cible.id) == []
+        enrolement = db.get(UserTotp, cible.id)
+        assert enrolement is not None and enrolement.enabled is False
+        assert pending_authorization(db, cible.id) is not None
+        journal = db.execute(
+            select(AuditLog).where(
+                AuditLog.entity_id == str(cible.id),
+                AuditLog.action == "MFA_RESET_BY_ADMIN",
+            )
+        ).scalars().all()
+        trace = journal[0].payload_json or ""
+        assert journal and "Telephone perdu" in trace
+        # Le code d'autorisation n'est jamais journalisé en clair.
+        assert corps["authorization_code"] not in trace
 
 
 # ---------------------------------------------------------------------------
@@ -854,17 +883,44 @@ class TestAdminComptes:
     def test_reset_mfa_reauth(self, client, db: Session, ctx: dict):
         cible = self._cible(db, ctx)
         _activer_mfa(db, cible)
+        db.add(RecoveryCode(user_id=cible.id, code_hash="empreinte-de-test"))
+        create_session(db, cible)
+        db.commit()
         _connecter(client)
-        reponse = client.post(f"/parametres/utilisateurs/{cible.id}/reinitialiser-mfa",
-                              data={"reauth_password": "MauvaisMotDePasse!"},
-                              follow_redirects=False)
+        url = f"/parametres/utilisateurs/{cible.id}/reinitialiser-mfa"
+        motif = "Telephone perdu, identite verifiee par le support"
+        # Mot de passe erroné : refusé, second facteur intact.
+        reponse = client.post(
+            url, data={"reauth_password": "MauvaisMotDePasse!", "motif": motif},
+            follow_redirects=False,
+        )
         assert reponse.status_code == 303
-        assert db.get(UserTotp, cible.id) is not None  # refusé
-        reponse = client.post(f"/parametres/utilisateurs/{cible.id}/reinitialiser-mfa",
-                              data={"reauth_password": "MotDePasse123"},
-                              follow_redirects=False)
+        db.expire_all()
+        assert db.get(UserTotp, cible.id).enabled
+        # Motif absent / trop court : refusé (traçabilité exigée).
+        reponse = client.post(
+            url, data={"reauth_password": "MotDePasse123", "motif": "court"},
+            follow_redirects=False,
+        )
         assert reponse.status_code == 303
-        assert db.get(UserTotp, cible.id) is None
+        db.expire_all()
+        assert db.get(UserTotp, cible.id).enabled
+        # Succès : autorisation de ré-enrôlement affichée une seule fois.
+        reponse = client.post(
+            url, data={"reauth_password": "MotDePasse123", "motif": motif},
+            follow_redirects=False,
+        )
+        assert reponse.status_code == 200, reponse.text
+        assert "hors bande" in reponse.text and motif in reponse.text
+        assert "no-store" in reponse.headers["cache-control"]
+        db.expire_all()
+        enrolement = db.get(UserTotp, cible.id)
+        assert enrolement is not None and enrolement.enabled is False
+        assert pending_authorization(db, cible.id) is not None
+        assert list_active_sessions(db, cible.id) == []
+        assert db.query(RecoveryCode).filter(
+            RecoveryCode.user_id == cible.id
+        ).count() == 0
 
     def test_attribution_admin_reauth(self, client, db: Session, ctx: dict):
         _connecter(client)

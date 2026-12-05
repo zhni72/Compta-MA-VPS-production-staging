@@ -26,6 +26,7 @@ from app.core.security import decode_token, decode_token_unverified
 from app.db.session import get_db
 from app.models import Company, User
 from app.services.sessions import (
+    MfaRequired,
     MustEnrollMfa,
     SessionRefused,
     revoke_session,
@@ -197,6 +198,42 @@ def get_web_user(request: Request, db: Session = Depends(get_db)) -> User:
     except SessionRefused as exc:
         raise NotAuthenticated() from exc
     return user
+
+
+def etat_session_web(request: Request, db: Session) -> str:
+    """État réel de la session portée par le cookie `compta_session`.
+
+    LAC-IAM-02 §S01 : **la présence du cookie ne vaut pas authentification**.
+    Valeurs retournées :
+
+    - ``"ok"`` : session adossée valide, second facteur validé (ou non exigé) ;
+    - ``"enroll"`` : session valide mais enrôlement MFA obligatoire ;
+    - ``"mfa"`` : session valide mais second facteur non validé ;
+    - ``"none"`` : cookie absent, illisible, expiré, révoqué ou compte bloqué.
+
+    Utilisé par `/connexion` pour éviter la boucle 303
+    `/connexion` → `/` → `/connexion` qui survenait quand un cookie résiduel
+    (session de transition `mfa_passed=False` après enrôlement) était pris pour
+    une authentification valide.
+    """
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return "none"
+    try:
+        payload = decode_token(token)
+    except Exception:  # noqa: BLE001 - jeton illisible/expiré = pas de session
+        return "none"
+    try:
+        validate_session(db, payload)
+    except MustEnrollMfa:
+        return "enroll"
+    except MfaRequired:
+        return "mfa"
+    except SessionRefused:
+        return "none"
+    except Exception:  # noqa: BLE001 - repli : aucune confiance dans le cookie
+        return "none"
+    return "ok"
 
 
 def get_enrollment_user(request: Request, db: Session = Depends(get_db)) -> User:
