@@ -155,7 +155,7 @@ RUBRIQUES_FIXES = {
     "chiffre_affaires": "Chiffre d'affaires (HT)",
     "total_reintegrations": "Réintégrations fiscales (CGI art. 11)",
     "total_deductions": "Déductions fiscales",
-    "report_deficitaire": "Report déficitaire utilisé (CGI art. 114)",
+    "report_deficitaire": "Report déficitaire utilisé (CGI art. 12)",
     "resultat_fiscal": "Résultat fiscal",
     "is_theorique": "IS théorique",
     "cotisation_minimale": "Cotisation minimale (CGI art. 144)",
@@ -1069,6 +1069,7 @@ def etat_de_saisie_efi_liasse(liasse: dict) -> list[dict]:
 
 def efi_liasse_csv(liasse: dict) -> bytes:
     """Export de l'**etat de saisie EFI** (CSV `;`, UTF-8 avec BOM pour Excel)."""
+    raise LiasseError('LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
     tampon = io.StringIO()
     writer = csv.writer(tampon, delimiter=";", lineterminator="\r\n")
     writer.writerow(
@@ -1155,6 +1156,7 @@ def build_liasse_xml(liasse: dict, *, forcer: bool = False) -> str:
     **non fournie** (ambiguite A22) — aucune valeur n'est inventee, la saisie se fait
     sur le teleservice (mode EFI).
     """
+    raise LiasseError('LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
     contrat = liasse.get("contrat")
     if contrat is None or liasse.get("modele_id") is None:
         raise LiasseError(
@@ -1301,6 +1303,7 @@ def produire_liasse_xml(
     avec le détail (`forcer=True` n'existe que pour les tests et les reprises
     assistées, il ne rend jamais un fichier « conforme »).
     """
+    raise LiasseError('LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
     liasse = construire_liasse(
         db, company, annee, modele=modele, codification=codification, xsd_dir=xsd_dir
     )
@@ -1367,6 +1370,7 @@ def enregistrer_liasse(
     nom, sa taille et son **empreinte SHA-256** sont conserves (preuve du fichier
     depose), ainsi que le **resultat de la validation XSD** dans les notes.
     """
+    raise LiasseError('LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
     exercice = get_fiscal_year(db, company.id, liasse["annee"])
     if mode_depot not in DEPOT_MODES:
         raise LiasseError(
@@ -1550,6 +1554,7 @@ def soumettre_declaration(
     **definitive** : aucun nouveau depot. La **date de dépôt** initiale est
     conservee lorsque l'accuse de reception est enregistre ensuite.
     """
+    raise LiasseError('LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
     jour_fourni = jour is not None
     jour = jour or date.today()
     if declaration.statut in (DECLARATION_ACCEPTEE, DECLARATION_REJETEE):

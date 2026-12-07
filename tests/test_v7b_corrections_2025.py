@@ -116,39 +116,42 @@ def test_base_cm_hors_tva(db, ctx):
 
 
 def test_assiette_cm_complete_produits_financiers_subventions(db, ctx):
-    """Assiette CM complete (CGI art. 144-I-B) : CA + 75x + 76x + 77x."""
-    _ca_hors_tva(db, ctx)  # 71x : 333 333,33 HT
-    # Autres produits d'exploitation (7512) et subvention (7561) : racine 75.
+    """Assiette CM complete (CGI art. 144-I-B) : CA + produits PCGE admissibles."""
+    _ca_hors_tva(db, ctx)  # 711 : 333 333,33 HT
+    for n in ("7181", "7561", "7512", "7131", "7191"):
+        _compte(db, n, n)
+    # Autres produits d'exploitation (7181) et subvention (7561) : racines 718 et 756.
     _ecriture(
         db,
         ctx,
         [
             {"account_number": "5141", "label": "Encaissement", "debit": "5000"},
-            {"account_number": "7512", "label": "Autres produits", "credit": "3000"},
-            {"account_number": "7561", "label": "Subvention d'exploitation", "credit": "2000"},
+            {"account_number": "7181", "label": "Autres produits", "credit": "3000"},
+            {"account_number": "7561", "label": "Subvention d'equilibre", "credit": "2000"},
         ],
         journal="OD",
         label="Autres produits et subvention",
     )
-    # Produits financiers (76x) et dons reus (77x) : comptes crees en memoire.
-    _compte(db, "7611", "Interets et produits assimiles")
-    _compte(db, "7711", "Dons et cadeaux recus")
+    # Produits financiers (738) et dons recus (75861) : comptes crees en memoire.
+    _compte(db, "7381", "Interets et produits assimiles")
+    _compte(db, "75861", "Dons et cadeaux recus")
     _ecriture(
         db,
         ctx,
         [
             {"account_number": "5141", "label": "Encaissement", "debit": "7000"},
-            {"account_number": "7611", "label": "Produits financiers", "credit": "5000"},
-            {"account_number": "7711", "label": "Dons recus", "credit": "2000"},
+            {"account_number": "7381", "label": "Produits financiers", "credit": "5000"},
+            {"account_number": "75861", "label": "Dons recus", "credit": "2000"},
         ],
         journal="OD",
         label="Produits financiers et dons",
     )
     assiette = fiscal_liasse.assiette_cotisation_minimale(db, ctx["company"].id, ANNEE)
-    assert assiette["detail"]["71"] == Decimal("333333.33")
-    assert assiette["detail"]["75"] == Decimal("5000.00")
-    assert assiette["detail"]["76"] == Decimal("5000.00")
-    assert assiette["detail"]["77"] == Decimal("2000.00")
+    assert assiette["detail"]["711"] == Decimal("333333.33")
+    assert assiette["detail"]["718"] == Decimal("3000.00")
+    assert assiette["detail"]["756"] == Decimal("2000.00")
+    assert assiette["detail"]["738"] == Decimal("5000.00")
+    assert assiette["detail"]["75861"] == Decimal("2000.00")
     # 333 333,33 + 5 000 + 5 000 + 2 000 = 345 333,33 (sans la TVA 66 666,67).
     assert assiette["base_hors_tva"] == Decimal("345333.33")
     # La TVA collectee n'est jamais agregee a la base CM.

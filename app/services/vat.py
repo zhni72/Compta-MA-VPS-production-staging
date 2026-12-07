@@ -403,3 +403,89 @@ def vat_summary_by_rate(
         }
         for rate, base, tva in db.execute(stmt).all()
     ]
+
+
+# ---------------------------------------------------------------------------
+# D06-B — coherence ventilation par taux (factures) / grand livre (4455-3455)
+# ---------------------------------------------------------------------------
+# **Constat (D06-B)** : l'ecran de TVA juxtaposait deux sources de montants sans
+# les confronter :
+#   - les **totaux declares**, lus au grand livre (comptes 4455 collectee et
+#     3455 deductible) — ils englobent *toutes* les ecritures : factures,
+#     encaissements, OD de regularisation, a-nouveaux ;
+#   - la **ventilation par taux**, lue uniquement sur les **factures** validees.
+# Une periode alimentee par des ecritures manuelles (sans facture) affichait donc
+# une ventilation vide *et* des totaux non nuls : le lecteur pouvait croire a une
+# ventilation a zero. Le present controle rend l'ecart **explicite** ; il ne
+# modifie aucune donnee et ne bloque aucune declaration (lecture seule).
+ECART_VENTILATION_TOLERANCE = Decimal("0.01")
+
+SOURCE_DECLARATION_GRAND_LIVRE = "grand_livre"
+SOURCE_VENTILATION_FACTURES = "factures_validees"
+
+
+def coherence_ventilation_tva(
+    db: Session,
+    company_id: int,
+    date_from: date,
+    date_to: date,
+    *,
+    declaration: dict | None = None,
+) -> dict:
+    """Ecart entre ventilation par taux (factures) et declaration (grand livre).
+
+    La declaration opposable reste celle du **grand livre** : la ventilation par
+    taux n'est qu'une lecture de detail des factures validees. Toute difference
+    est restituee ligne a ligne (`ecarts`) avec un message explicite, afin qu'un
+    ecart ne puisse plus etre confondu avec une absence de TVA.
+    """
+    etat = declaration or vat_return(db, company_id, date_from, date_to)
+    ventes = vat_summary_by_rate(db, company_id, date_from, date_to, invoice_type="vente")
+    achats = vat_summary_by_rate(db, company_id, date_from, date_to, invoice_type="achat")
+    tva_ventes = money(sum((ligne["tva"] for ligne in ventes), Decimal("0")))
+    tva_achats = money(sum((ligne["tva"] for ligne in achats), Decimal("0")))
+
+    def _bloc(libelle: str, grand_livre: Decimal, factures: Decimal) -> dict:
+        ecart = money(grand_livre - factures)
+        return {
+            "libelle": libelle,
+            "grand_livre": money(grand_livre),
+            "factures": money(factures),
+            "ecart": ecart,
+            "coherent": abs(ecart) <= ECART_VENTILATION_TOLERANCE,
+        }
+
+    blocs = [
+        _bloc("TVA collectee (4455)", etat["tva_collectee"], tva_ventes),
+        _bloc("TVA deductible (3455)", etat["tva_deductible"], tva_achats),
+    ]
+    ecarts = [bloc for bloc in blocs if not bloc["coherent"]]
+    if ecarts:
+        details = " ; ".join(
+            f"{bloc['libelle']} : {bloc['ecart']} DH d'ecart" for bloc in ecarts
+        )
+        message = (
+            "Ventilation par taux incomplete : " + details + ". "
+            "Ces montants proviennent d'ecritures sans facture validee "
+            "(saisie manuelle, encaissement, OD, a-nouveaux). La declaration "
+            "reste celle du grand livre ; la ventilation par taux ne peut pas "
+            "en tenir lieu."
+        )
+    else:
+        message = (
+            "Ventilation par taux coherente avec le grand livre : toutes les "
+            "ecritures de TVA de la periode proviennent de factures validees."
+        )
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "source_declaration": SOURCE_DECLARATION_GRAND_LIVRE,
+        "source_ventilation": SOURCE_VENTILATION_FACTURES,
+        "ventes": blocs[0],
+        "achats": blocs[1],
+        "coherent": not ecarts,
+        "ecarts": ecarts,
+        "message": message,
+        "ventilation_disponible": bool(ventes or achats),
+        "tolerance": ECART_VENTILATION_TOLERANCE,
+    }

@@ -211,6 +211,8 @@ a:hover { text-decoration: underline; }
 .kpi .hint { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
 .kpi.positive .value { color: var(--green); }
 .kpi.negative .value { color: var(--red); }
+/* Etat intermediaire (UI01) : action attendue, aucun caractere bloquant. */
+.kpi.warning .value { color: var(--orange); }
 
 /* Alertes */
 .alert {

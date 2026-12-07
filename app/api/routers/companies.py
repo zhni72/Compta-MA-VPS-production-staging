@@ -124,8 +124,11 @@ def add_fiscal_year(
     company_id: int,
     payload: FiscalYearCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
+    user: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
 ) -> FiscalYear:
+    # SEC01 : l'ouverture d'un exercice ne franchit jamais le perimetre du dossier
+    # affecte (meme controle que les routes de lecture / mutation voisines).
+    _exiger_dossier(user, company_id)
     company = db.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Societe introuvable")
@@ -145,8 +148,11 @@ def change_fiscal_year_status(
     year: int,
     new_status: str,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
+    user: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
 ) -> FiscalYear:
+    # SEC01 : la cloture / le verrouillage d'un exercice reste dans le perimetre
+    # du dossier affecte (aucun effet sur un dossier tiers).
+    _exiger_dossier(user, company_id)
     if new_status not in ("open", "closed", "locked"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

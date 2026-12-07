@@ -6,6 +6,7 @@
   <title>{% block page_title %}{{ title }}{% endblock %} — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
   {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
+  {% block head_extra %}{% endblock %}
 </head>
 <body>
 <header class="topbar">

@@ -20,6 +20,13 @@ from app.schemas.greffe import (
     GreffePaymentRead,
 )
 from app.schemas.entry import EntryCreate, EntryLineCreate, EntryRead, ReversalRequest
+from app.schemas.fiscal import (
+    DeficitAllocation,
+    DeficitCreateRequest,
+    DeficitImputationRequest,
+    DeficitVerrouillageRequest,
+    RegimeIsQualificationRequest,
+)
 from app.schemas.invoice import (
     CancellationRequest,
     InvoiceCreate,
@@ -61,6 +68,11 @@ from app.schemas.user import (
 
 __all__ = [
     "DtsSoumissionRequest",
+    "DeficitAllocation",
+    "DeficitCreateRequest",
+    "DeficitImputationRequest",
+    "DeficitVerrouillageRequest",
+    "RegimeIsQualificationRequest",
     "LiasseEnregistrementRequest",
     "LiasseSoumissionRequest",
     "EmployeeCreate",

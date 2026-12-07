@@ -26,6 +26,7 @@ from app.api.routers import (
     auth,
     companies,
     entries,
+    fiscal,
     greffe,
     invoices,
     liasse,
@@ -217,6 +218,7 @@ for module in (
     greffe,
     payroll,
     liasse,
+    fiscal,
 ):
     app.include_router(module.router, prefix=API_PREFIX)
 

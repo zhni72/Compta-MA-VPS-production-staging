@@ -3,7 +3,7 @@
 Verifie les criteres du CDC § 4.1 : **resultat fiscal** (reintegrations et
 deductions, hors impot sur les resultats), **IS** au taux de l'exercice,
 **cotisation minimale** comparee a l'IS (CGI art. 144), **report deficitaire**
-(art. 114), **acomptes** (compte 3453) et **controles** (exercice clos P1.6,
+(art. 12), **acomptes** (compte 3453) et **controles** (exercice clos P1.6,
 balance equilibree, preparation de la reconciliation « Σ liasses = balance »).
 """
 
@@ -286,7 +286,7 @@ def test_controle_reintegrations_a_examiner(db, ctx):
     assert "art. 11" in par_code["fiscal.reintegrations_a_examiner"]["message"]
 
 
-def test_controles_cotisation_minimale_et_deficit_art_144_et_114(db, ctx):
+def test_controles_cotisation_minimale_et_deficit_art_144_et_12(db, ctx):
     """La CM superieure a l'IS et le deficit a reporter sont signales."""
     _socle(db, ctx, acomptes="0")
     _ecriture(
@@ -309,7 +309,7 @@ def test_controles_cotisation_minimale_et_deficit_art_144_et_114(db, ctx):
     }
     assert par_code["fiscal.cotisation_minimale_due"]["niveau"] == "avertissement"
     assert "art. 144" in par_code["fiscal.cotisation_minimale_due"]["message"]
-    assert "art. 114" in par_code["fiscal.deficit_reportable"]["message"]
+    assert "art. 12" in par_code["fiscal.deficit_reportable"]["message"]
     assert par_code["fiscal.solde_a_payer"]["niveau"] == "information"
 
 
@@ -337,7 +337,7 @@ def test_dossier_is_agrege_calcul_balance_et_controles(db, ctx):
     assert dossier["calcul"]["is_theorique"] == Decimal("10000.00")
     assert dossier["calcul"]["solde_a_payer"] == Decimal("2000.00")
     assert dossier["balance"]["equilibre"] is True
-    assert fiscal.controles_bloquants(dossier["controles"]) == []
+    assert any(c["code"] == "fiscal.report_deficitaire_non_qualifie" for c in fiscal.controles_bloquants(dossier["controles"]))
 
 
 def test_exercice_sans_ecriture_signale(db, ctx):

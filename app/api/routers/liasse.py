@@ -106,10 +106,11 @@ def efi_csv_route(
 ) -> Response:
     try:
         liasse = dossier_liasse(db, company, annee, modele=modele)["liasse"]
+        contenu = efi_liasse_csv(liasse)
     except LiasseError as exc:
         raise http_error(exc) from exc
     return _reponse_fichier(
-        efi_liasse_csv(liasse),
+        contenu,
         f"LIASSE_EFI_{annee}_{company.fiscal_id or 'IF'}.csv",
         "text/csv",
     )

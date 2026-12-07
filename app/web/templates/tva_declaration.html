@@ -1,5 +1,32 @@
 {% extends "base.html" %}
 
+{# UI02 — impression A4 de la declaration de TVA (portee a cet ecran seulement).
+   `@page` fixe le format ; les intitules de navigation, filtres et boutons sont
+   masques a l'impression ; les tableaux restent lisibles sur une page A4. #}
+{% block head_extra %}
+<style>
+  @media print {
+    @page { size: A4 portrait; margin: 12mm 12mm 14mm; }
+    body { font-size: 10.5pt; }
+    .topbar, .sidebar, .nav-toggle, .nav-backdrop, .actions, .filters,
+    .no-print, .breadcrumb { display: none !important; }
+    .content { padding: 0 !important; }
+    .page-head h1 { font-size: 16pt; margin: 0 0 4pt; }
+    .grid { display: block !important; }
+    .grid > * { margin-bottom: 8pt; }
+    .card { border: 1px solid #7c8b99 !important; box-shadow: none !important; break-inside: avoid; }
+    .card > header { background: #eef2f6 !important; color: #0b3c5d !important; }
+    .table-wrap, .card > .body { overflow: visible !important; max-height: none !important; }
+    table.data { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+    table.data th, table.data td { border: 1px solid #98a6b3 !important; padding: 3pt 5pt; }
+    table.data tr { break-inside: avoid; }
+    .kpi { border: 1px solid #98a6b3 !important; padding: 6pt; break-inside: avoid; }
+    .kpi .value { font-size: 13pt; }
+    a[href]::after { content: ""; }
+  }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="page-head">
   <div>
@@ -14,6 +41,23 @@
     {% if company %}<a class="btn" href="/parametres/societe">Régime : {{ company.vat_regime }}</a>{% endif %}
   </div>
 </div>
+
+{% if coherence and not coherence.coherent %}
+<div class="alert alert-warning" role="status">
+  <strong>Ventilation par taux incomplète.</strong> {{ coherence.message }}
+  <ul style="margin:6px 0 0; padding-left:18px">
+    {% for ecart in coherence.ecarts %}
+    <li>
+      {{ ecart.libelle }} : grand livre {{ ecart.grand_livre | money }} &middot;
+      factures validées {{ ecart.factures | money }} &middot;
+      écart {{ ecart.ecart | money }} DH
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% elif coherence %}
+<div class="alert alert-success" role="status">{{ coherence.message }}</div>
+{% endif %}
 
 <div class="grid cols-4">
   <div class="kpi">
@@ -108,17 +152,44 @@
             <td class="num">{{ achat.tva | amount if achat else '—' }}</td>
           </tr>
           {% else %}
-          <tr><td colspan="5" class="empty">Aucune facture validée sur la période.</td></tr>
+          <tr>
+            <td colspan="5" class="empty">
+              Aucune facture validée sur la période.
+              {% if coherence and not coherence.ventilation_disponible and (declaration.tva_collectee or declaration.tva_deductible) %}
+              <br><strong>Attention :</strong> le grand livre porte
+              {{ declaration.tva_collectee | money }} de TVA collectée et
+              {{ declaration.tva_deductible | money }} de TVA déductible
+              (écritures sans facture) : la ventilation par taux ne peut pas être
+              établie pour cette période.
+              {% endif %}
+            </td>
+          </tr>
           {% endfor %}
         </tbody>
         <tfoot>
           <tr>
-            <td class="num">Totaux</td>
+            <td class="num">Total factures validées</td>
             <td class="num">{{ ventilation_ventes | sum(attribute='base_ht') | amount }}</td>
-            <td class="num">{{ declaration.tva_collectee | amount }}</td>
+            <td class="num">{{ ventilation_ventes | sum(attribute='tva') | amount }}</td>
             <td class="num">{{ ventilation_achats | sum(attribute='base_ht') | amount }}</td>
+            <td class="num">{{ ventilation_achats | sum(attribute='tva') | amount }}</td>
+          </tr>
+          <tr>
+            <td class="num">Total grand livre (4455 / 3455)</td>
+            <td class="num">—</td>
+            <td class="num">{{ declaration.tva_collectee | amount }}</td>
+            <td class="num">—</td>
             <td class="num">{{ declaration.tva_deductible | amount }}</td>
           </tr>
+          {% if coherence %}
+          <tr>
+            <td class="num">Écart (grand livre − factures)</td>
+            <td class="num">—</td>
+            <td class="num">{{ coherence.ventes.ecart | amount }}</td>
+            <td class="num">—</td>
+            <td class="num">{{ coherence.achats.ecart | amount }}</td>
+          </tr>
+          {% endif %}
         </tfoot>
       </table>
     </div>

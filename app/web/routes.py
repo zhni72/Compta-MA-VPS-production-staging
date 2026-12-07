@@ -114,6 +114,7 @@ from app.services.reporting import (
     year_bounds,
 )
 from app.services.vat import (
+    coherence_ventilation_tva,
     current_vat_period,
     period_bounds,
     prochaine_echeance_tva,
@@ -1436,6 +1437,11 @@ def page_tva(
         _d, _f, _l, month, quarter = current_vat_period(company.vat_regime, exercice)
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     declaration = vat_return(db, company.id, debut, fin)
+    # D06-B : confronter la ventilation par taux (factures) aux totaux du grand
+    # livre ; l'ecart eventuel est affiche explicitement (aucun blocage).
+    coherence = coherence_ventilation_tva(
+        db, company.id, debut, fin, declaration=declaration
+    )
     debut_exercice, fin_exercice = year_bounds(exercice)
     cpc = income_statement(db, company.id, debut_exercice, fin_exercice)
     taux = db.execute(select(VatRate).order_by(VatRate.rate.desc())).scalars().all()
@@ -1453,6 +1459,7 @@ def page_tva(
         ventilation_achats=vat_summary_by_rate(
             db, company.id, debut, fin, invoice_type="achat"
         ),
+        coherence=coherence,
         taux=taux,
         libelle=libelle,
         debut=debut,
@@ -4237,12 +4244,13 @@ def liasse_efi_csv_web(
         liasse = liasse_edi.dossier_liasse(db, company, exercice, modele=modele_choisi)[
             "liasse"
         ]
+        contenu = liasse_edi.efi_liasse_csv(liasse)
     except liasse_edi.LiasseError as exc:
         return redirect_to(
             f"/liasse?year={exercice}&modele={modele_choisi}", f"Erreur : {exc}", "error"
         )
     return Response(
-        content=liasse_edi.efi_liasse_csv(liasse),
+        content=contenu,
         media_type="text/csv",
         headers={
             "Content-Disposition": (

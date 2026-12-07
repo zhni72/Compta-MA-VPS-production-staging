@@ -34,7 +34,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_action
@@ -453,6 +453,123 @@ def controle_a_nouveaux(db: Session, company: Company, year: int) -> dict:
         "equilibre": entry.is_balanced if entry is not None else None,
         "nb_lignes": len(entry.lines) if entry is not None else 0,
         "scellee": bool(entry.entry_hash) if entry is not None else False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# UI01 — etats d'ouverture : quatre situations **distinctes**, jamais confondues
+# ---------------------------------------------------------------------------
+# Avant cette correction, l'ecran « A-nouveaux » ne distinguait que
+# « presente / absente » : un exercice **equilibre**, un exercice **desequilibre**,
+# un exercice dont les a-nouveaux ne sont **pas encore generables** (N-1 ouvert)
+# et un **premier exercice** (aucun report concevable) s'affichaient de la meme
+# facon, avec le meme niveau d'alerte. Les etats ci-dessous separent ces cas.
+ETAT_ANOUVEAUX_EQUILIBREE = "equilibree"
+ETAT_ANOUVEAUX_DESEQUILIBREE = "desequilibree"
+ETAT_ANOUVEAUX_ABSENTE = "absente"
+ETAT_ANOUVEAUX_EN_ATTENTE = "en_attente_cloture"
+ETAT_ANOUVEAUX_NON_APPLICABLE = "non_applicable"
+
+ETATS_ANOUVEAUX = (
+    ETAT_ANOUVEAUX_EQUILIBREE,
+    ETAT_ANOUVEAUX_DESEQUILIBREE,
+    ETAT_ANOUVEAUX_ABSENTE,
+    ETAT_ANOUVEAUX_EN_ATTENTE,
+    ETAT_ANOUVEAUX_NON_APPLICABLE,
+)
+
+ETATS_ANOUVEAUX_LABELS = {
+    ETAT_ANOUVEAUX_EQUILIBREE: "Equilibree",
+    ETAT_ANOUVEAUX_DESEQUILIBREE: "Desequilibree",
+    ETAT_ANOUVEAUX_ABSENTE: "Absente",
+    ETAT_ANOUVEAUX_EN_ATTENTE: "En attente de cloture de N-1",
+    ETAT_ANOUVEAUX_NON_APPLICABLE: "Non applicable (premier exercice)",
+}
+
+ETATS_ANOUVEAUX_NIVEAUX = {
+    ETAT_ANOUVEAUX_EQUILIBREE: "positive",
+    ETAT_ANOUVEAUX_DESEQUILIBREE: "negative",
+    ETAT_ANOUVEAUX_ABSENTE: "negative",
+    ETAT_ANOUVEAUX_EN_ATTENTE: "warning",
+    ETAT_ANOUVEAUX_NON_APPLICABLE: "",
+}
+
+ETATS_ANOUVEAUX_EXPLICATIONS = {
+    ETAT_ANOUVEAUX_EQUILIBREE: (
+        "Les soldes d'ouverture de l'exercice sont repris et equilibres : "
+        "le bilan et le CPC posterieurs reposent sur des a-nouveaux coherents."
+    ),
+    ETAT_ANOUVEAUX_DESEQUILIBREE: (
+        "L'ecriture d'ouverture existe mais son debit differe de son credit : "
+        "les etats de l'exercice sont faux. Corrigez par contre-ecriture tracee "
+        "avant toute cloture."
+    ),
+    ETAT_ANOUVEAUX_ABSENTE: (
+        "L'exercice precedent est clos mais aucune ecriture d'ouverture n'a ete "
+        "generee : les soldes de classes 1 a 5 ne sont pas reportes. Generez les "
+        "a-nouveaux depuis Exercices (action tracee)."
+    ),
+    ETAT_ANOUVEAUX_EN_ATTENTE: (
+        "L'exercice precedent n'est pas encore clos : les a-nouveaux ne peuvent "
+        "pas etre generes. Cloturez d'abord N-1."
+    ),
+    ETAT_ANOUVEAUX_NON_APPLICABLE: (
+        "Premier exercice du dossier : aucun solde anterieur n'est a reporter, "
+        "il n'y a pas d'a-nouveaux a controler."
+    ),
+}
+
+
+def etat_a_nouveaux(db: Session, company: Company, year: int) -> dict:
+    """Etat d'ouverture d'un exercice, en situations **mutuellement exclusives**.
+
+    Les quatre situations restituables (UI01) :
+
+    - ``equilibree`` : ecriture d'a-nouveaux presente et equilibree ;
+    - ``desequilibree`` : ecriture presente mais desequilibree (**bloquant**) ;
+    - ``absente`` : N-1 existe et est clos, mais aucune ecriture n'a ete generee ;
+    - ``en_attente_cloture`` : N-1 est encore ouvert, la generation est impossible ;
+    - ``non_applicable`` : premier exercice du dossier (aucun report concevable).
+
+    Aucune donnee n'est ecrite : fonction de lecture seule (UI01).
+    """
+    controle = controle_a_nouveaux(db, company, year)
+    precedent = db.execute(
+        select(FiscalYear).where(
+            FiscalYear.company_id == company.id, FiscalYear.year == year - 1
+        )
+    ).scalar_one_or_none()
+    premier = db.execute(
+        select(func.min(FiscalYear.year)).where(FiscalYear.company_id == company.id)
+    ).scalar()
+
+    if controle["existe"]:
+        code = (
+            ETAT_ANOUVEAUX_EQUILIBREE
+            if controle["equilibre"]
+            else ETAT_ANOUVEAUX_DESEQUILIBREE
+        )
+    elif premier is None or year <= premier:
+        # Aucun exercice anterieur dans le dossier : rien a reporter.
+        code = ETAT_ANOUVEAUX_NON_APPLICABLE
+    elif precedent is not None and precedent.status == "open":
+        code = ETAT_ANOUVEAUX_EN_ATTENTE
+    else:
+        code = ETAT_ANOUVEAUX_ABSENTE
+
+    return {
+        "exercice": year,
+        "code": code,
+        "libelle": ETATS_ANOUVEAUX_LABELS[code],
+        "niveau": ETATS_ANOUVEAUX_NIVEAUX[code],
+        "explication": ETATS_ANOUVEAUX_EXPLICATIONS[code],
+        "bloquant": code == ETAT_ANOUVEAUX_DESEQUILIBREE,
+        "precedent": {
+            "year": year - 1,
+            "existe": precedent is not None,
+            "statut": None if precedent is None else precedent.status,
+        },
+        "controle": controle,
     }
 
 

@@ -253,17 +253,16 @@ IS_RATES_2026 = {
     "cfc": Decimal("0.20"),            # Casablanca Finance City / ZAI
 }
 IS_RATES_BY_YEAR: dict[int, dict[str, Decimal]] = {
-    # IS 2025 : grille **transitoire** de convergence (CGI 2025 — LF 2023-2025)
-    # validee par P1B V6 (`P1B_REFERENTIELS_PAIE_2025_V6_LOCAL.md`, CGI 2025
-    # p. 470-472). Le taux de droit commun reste 20 % ; les societes dont le
-    # benefice net fiscal est inferieur ou egal a 300 000 DH relevent de 17,5 %
-    # en 2025. Taux specifiques 2025 **corriges en V7B** : 31,25 % >= 100 M DH
-    # (grandes entreprises, art. 247-XXXVII), 39,25 % etablissements de credit /
-    # assurances / BAM / CDG, 18,75 % Casablanca Finance City / ZAI.
+    # CGI 2025 art. 247-XXXVII-A : distinguer le regime general (5)
+    # de l'ancien taux specifique de 20 % (3), industriel (4), CFC/ZAI (2).
+    # Les taux particuliers exigent une qualification fiscale explicite.
     2025: {
         "standard": Decimal("0.20"),        # BNF < 100 M MAD (droit commun)
         "small_profit": Decimal("0.175"),   # BNF <= 300 000 MAD (2025)
-        "large_company": Decimal("0.3125"),  # BNF >= 100 M MAD (31,25 % en 2025)
+        "large_company": Decimal("0.34"),    # regime general, CGI 247-XXXVII-A-5
+        "middle_profit": Decimal("0.2275"),
+        "special_20_large": Decimal("0.3125"),
+        "industrial": Decimal("0.215"),
         "financial": Decimal("0.3925"),      # banques, assurances, BAM, CDG (39,25 % en 2025)
         "cfc": Decimal("0.1875"),            # Casablanca Finance City / ZAI (18,75 % en 2025)
     },
@@ -381,9 +380,9 @@ SOURCES_REFERENTIELS: dict[int, list[dict[str, str]]] = {
     2025: [
         {
             "element": "IS 2025 — grille transitoire (convergence LF 2023-2025)",
-            "valeur": "17,5 % si benefice net fiscal <= 300 000 DH ; 20 % au-dela "
-            "(< 100 M DH) ; **31,25 %** >= 100 M DH ; **39,25 %** etablissements de "
-            "credit / assurances ; **18,75 %** CFC/ZAI",
+            "valeur": "Regime general : 17,5 % / 20 % / 22,75 % / 34 % ; "
+            "31,25 % ancien taux specifique sous conditions ; 39,25 % financier ; "
+            "18,75 % CFC/ZAI ; 21,50 % industriel sous conditions",
             "base": "benefice net fiscal 2025",
             "source": "CGI 2025 art. 247-XXXVII (tableau IS) p. 470-472 — P1B V6",
             "statut": "documente (a confirmer)",
@@ -426,9 +425,8 @@ SOURCES_REFERENTIELS: dict[int, list[dict[str, str]]] = {
             "element": "Cotisation minimale 2025 — taux, plancher, exoneration",
             "valeur": "0,25 % des produits hors TVA ; plancher 3 000 DH ; "
             "exoneration 36 mois d'activite (butee 60 mois depuis la constitution)",
-            "base": "produits hors TVA 2025 (CGI art. 144-I-B : CA 71x, autres "
-            "produits d'exploitation 75x, produits financiers 76x, subventions "
-            "et dons 74x/77x)",
+            "base": "produits hors TVA (CGI art. 144-I-B : 711/712/718, "
+            "732/733/738, 716/756, 75861/75862 ; cas mixtes a qualifier)",
             "source": "CGI 2025 art. 144 p. 263-265 — arbitrage P1B V7A",
             "statut": "documente (a confirmer)",
         },
@@ -553,44 +551,53 @@ def compute_cnss(
     }
 
 
-def compute_is(
-    bnf: Decimal | int | float | str,
-    category: str = "standard",
-    annee: int | None = None,
-) -> Decimal:
-    """IS sur le benefice net fiscal, au **taux de l'exercice**.
-
-    ``annee`` est l'exercice fiscal : le taux applique est celui du registre
-    `IS_RATES_BY_YEAR`. Un exercice non parametre est **refuse** (message
-    explicite) : l'application ne devine jamais un taux et n'applique pas celui
-    d'une autre annee. Sans ``annee`` (appels historiques), le dernier exercice
-    parametre est utilise.
-
-    Le taux de **droit commun** est automatiquement remplace, pour les exercices
-    qui en disposent, par :
-    - le taux **grandes entreprises** au-dela de `IS_LARGE_COMPANY_THRESHOLD` ;
-    - le taux **transitoire** (`small_profit`, ex. 17,5 % en 2025) lorsque le
-      benefice net fiscal ne depasse pas `IS_SMALL_PROFIT_THRESHOLD_BY_YEAR`.
+def resolve_is_rate(bnf, category="standard", annee=None, *, high_profit_history=False):
+    """Taux proportionnel, regime explicitement choisi. Historique 100 M qualifie
+    par le comptable (hors exception de cession CGI 247-XXXVII-A).
+    Ne determine pas automatiquement l'eligibilite aux regimes particuliers.
     """
-    benefice = Decimal(str(bnf))
-    if annee is None:
-        taux = IS_RATES_BY_YEAR[DERNIER_EXERCICE_IS]
-    else:
-        taux = is_rates(annee)
-    if benefice <= 0:
-        return money(0)
+    year = DERNIER_EXERCICE_IS if annee is None else int(annee)
+    rates = is_rates(year)
+    profit = Decimal(str(bnf))
+    if not profit.is_finite():
+        raise ValueError("Benefice fiscal non fini")
+    if not isinstance(high_profit_history, bool):
+        raise ValueError("Historique fiscal non qualifie")
+    high = profit >= IS_LARGE_COMPANY_THRESHOLD or high_profit_history
     if category == "standard":
-        # CGI 2026 art. 19-I-B : seuil inclusif. Le bareme transitoire 2025
-        # reste a rapprocher par categorie (art. 247-XXXVII) avant correction.
-        if benefice > IS_LARGE_COMPANY_THRESHOLD or (
-            (annee is None or int(annee) == 2026) and benefice == IS_LARGE_COMPANY_THRESHOLD
-        ):
-            category = "large_company"
-        else:
-            seuil_reduit = IS_SMALL_PROFIT_THRESHOLD_BY_YEAR.get(int(annee or 0))
-            if "small_profit" in taux and seuil_reduit is not None and benefice <= seuil_reduit:
-                category = "small_profit"
-    return money(benefice * taux.get(category, taux["standard"]))
+        if high:
+            return rates["large_company"]
+        if year == 2025:
+            if profit <= Decimal("300000"):
+                return rates["small_profit"]
+            if profit > Decimal("1000000"):
+                return rates["middle_profit"]
+        return rates["standard"]
+    if category == "special_20":
+        if high:
+            return rates.get("special_20_large", rates["large_company"])
+        if year == 2025 and profit <= Decimal("300000"):
+            return rates["small_profit"]
+        return rates["standard"]
+    if category == "industrial":
+        if high:
+            return rates["large_company"]
+        if year == 2025 and profit <= Decimal("300000"):
+            return rates["small_profit"]
+        if year == 2025 and profit <= Decimal("1000000"):
+            return rates["standard"]
+        return rates.get("industrial", rates["standard"])
+    if category == "investment_convention":
+        return rates["standard"]  # convention et conditions art. 19-I-B-3 deja qualifiees
+    if category in ("financial", "cfc", "large_company"):
+        return rates[category]
+    raise ValueError(f"Categorie IS non qualifiee : {category}")
+
+
+def compute_is(bnf, category="standard", annee=None, *, high_profit_history=False) -> Decimal:
+    """IS proportionnel; aucune extrapolation d'un exercice non parametre."""
+    rate = resolve_is_rate(bnf, category, annee, high_profit_history=high_profit_history)
+    return money(max(Decimal("0"), Decimal(str(bnf))) * rate)
 
 
 def is_rates(annee: int) -> dict[str, Decimal]:

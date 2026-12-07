@@ -27,6 +27,7 @@ from app.services.edi_tva import (
 )
 from app.services.pdf_documents import nom_fichier_pdf, pdf_bordereau_tva
 from app.services.vat import (
+    coherence_ventilation_tva,
     period_bounds,
     suggested_vat_regime,
     vat_return,
@@ -119,6 +120,28 @@ def get_summary_by_rate(
     return vat_summary_by_rate(
         db, company.id, date_from, date_to, invoice_type=type_facture
     )
+
+
+@router.get(
+    "/coherence",
+    summary="Ecart entre ventilation par taux (factures) et declaration (grand livre)",
+)
+def get_coherence(
+    year: int = Query(..., ge=2000, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    quarter: int | None = Query(default=None, ge=1, le=4),
+    company: Company = Depends(get_current_company),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Controle D06-B : totaux du grand livre vs ventilation par taux (lecture seule).
+
+    La declaration opposable est celle du grand livre ; tout ecart avec les
+    factures validees est restitue avec un message explicite (ecritures sans
+    facture : saisie manuelle, encaissement, OD, a-nouveaux).
+    """
+    date_from, date_to = _resolve_period(year, month, quarter)
+    return coherence_ventilation_tva(db, company.id, date_from, date_to)
 
 
 # ---------------------------------------------------------------------------

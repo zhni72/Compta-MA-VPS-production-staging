@@ -597,6 +597,9 @@ def page_a_nouveaux(
     exercice = _exercice(company, db, year)
     controle = cloture.controle_a_nouveaux(db, company, exercice)
     precedent = cloture.controle_a_nouveaux(db, company, exercice - 1)
+    # UI01 : etat d'ouverture explicite (equilibree / desequilibree / absente /
+    # en attente de cloture N-1 / non applicable) — jamais « presente / absente ».
+    etat = cloture.etat_a_nouveaux(db, company, exercice)
     return _page(
         request,
         user=user,
@@ -606,9 +609,9 @@ def page_a_nouveaux(
         sous_titre="Reprise des soldes d'ouverture (report a nouveau et resultat)",
         kpis=[
             {
-                "label": "Ecriture d'a-nouveaux",
-                "valeur": "presente" if controle["existe"] else "absente",
-                "niveau": "positive" if controle["existe"] else "negative",
+                "label": "Etat des soldes d'ouverture",
+                "valeur": etat["libelle"],
+                "niveau": etat["niveau"],
             },
             {"label": "Lignes", "valeur": str(controle["nb_lignes"])},
             {
@@ -623,6 +626,7 @@ def page_a_nouveaux(
                 "titre": f"Controle de l'exercice {exercice}",
                 "colonnes": ["Element", "Valeur"],
                 "lignes": [
+                    ["Etat des soldes d'ouverture", etat["libelle"]],
                     ["Ecriture", controle["entry_number"] or "aucune"],
                     [
                         "Date",
@@ -647,6 +651,7 @@ def page_a_nouveaux(
             },
         ],
         notes=[
+            etat["explication"],
             "La generation des a-nouveaux se fait depuis Exercices (action tracee) : "
             "cet ecran ne modifie rien.",
         ],

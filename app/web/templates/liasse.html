@@ -19,11 +19,12 @@
       </select>
       <button type="submit" class="btn">Afficher</button>
     </form>
-    {% if production %}
-    <a class="btn btn-primary" href="/etats/liasse.xml?year={{ exercice }}&modele={{ modele_choisi | urlencode }}">⬇ XML EDI (validé XSD)</a>
-    {% endif %}
-    <a class="btn" href="/etats/liasse-efi.csv?year={{ exercice }}&modele={{ modele_choisi | urlencode }}">⬇ EFI assisté (CSV)</a>
   </div>
+</div>
+
+<div class="card">
+  <header><span>IS / liasse — consultation provisoire</span></header>
+  <div class="body"><p>Production EDI, export EFI, enregistrement, dépôt et mutations des registres fiscaux suspendus. Les montants affichés sont indicatifs et non opposables. Les déclarations historiques restent consultables.</p></div>
 </div>
 
 {% if erreur %}
@@ -35,6 +36,74 @@
 
 {% if dossier %}
 {% set calcul = dossier.fiscal.calcul %}
+{% if calcul.report_deficitaire_source %}
+{# C01/C01-B/C05 : ce qui est VALIDE (registre) est distinct de ce qui est SIMULE. #}
+<div class="card">
+  <header>
+    <span>
+      Report déficitaire — exercice {{ exercice }}
+      <span class="badge">Consultation / simulation provisoire</span>
+    </span>
+  </header>
+  <div class="body">
+    <table style="width:100%; font-size:13px">
+      <tbody>
+        <tr>
+          <th style="text-align:left">Disponible avant imputation</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_avant_imputation | amount }} DH</td>
+        </tr>
+        <tr>
+          <th style="text-align:left">Déjà enregistré au registre (non requalifié)</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_deja_impute | amount }} DH</td>
+        </tr>
+        <tr>
+          <th style="text-align:left">Restant disponible</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_disponible | amount }} DH</td>
+        </tr>
+        <tr>
+          <th style="text-align:left">Complément simulable (plafonné au bénéfice restant)</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_complement_simulable | amount }} DH</td>
+        </tr>
+        <tr>
+          <th style="text-align:left">Report retenu dans le calcul indicatif</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_utilise | amount }} DH</td>
+        </tr>
+        <tr>
+          <th style="text-align:left">Solde indicatif restant</th>
+          <td style="text-align:right">{{ calcul.report_deficitaire_restant | amount }} DH</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="hint">Aucune nouvelle imputation ne peut être enregistrée. Le complément simulable n’est pas déduit automatiquement.</p>
+  </div>
+</div>
+{% endif %}
+
+{% if calcul.regime %}
+<div class="card">
+  <header>
+    <span>
+      Régime d'IS — exercice {{ exercice }}
+      {% if calcul.regime_qualifie %}
+      <span class="badge" style="background:#e6f4ea; color:#1e6b34; padding:1px 6px; border-radius:8px; font-size:11px">Qualification enregistrée (non requalifiée)</span>
+      {% else %}
+      <span class="badge" style="background:#fff4e5; color:#8a5300; padding:1px 6px; border-radius:8px; font-size:11px">droit commun par défaut</span>
+      {% endif %}
+    </span>
+  </header>
+  <div class="body">
+    <p style="margin:0 0 6px 0; font-size:13px">
+      Régime appliqué : <strong>{{ calcul.regime }}</strong>
+      &middot; source : <code>{{ calcul.regime_source }}</code>
+    </p>
+    {% if calcul.regime_qualification_manquante %}
+    <p class="hint" style="margin:0">{{ calcul.regime_motif_qualification_manquante }}</p>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+
 {% set contrat = dossier.liasse.contrat %}
 <div class="grid cols-4">
   <div class="kpi">
@@ -177,63 +246,6 @@
       </tbody>
     </table>
     {% endfor %}
-  </div>
-</div>
-
-<div class="grid cols-2">
-  <div class="card">
-    <header><span>Enregistrer la liasse</span></header>
-    <div class="body">
-      <form method="post" action="/liasse/enregistrer">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="year" value="{{ exercice }}">
-        <input type="hidden" name="modele" value="{{ modele_choisi }}">
-        <div class="field">
-          <label for="mode_depot">Mode de dépôt</label>
-          <select id="mode_depot" name="mode_depot">
-            <option value="EFI">EFI — saisie assistée sur SIMPL</option>
-            <option value="EDI">EDI — fichier XML validé par le schéma</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="avec_xml">Fichier XML</label>
-          <label style="font-weight:400">
-            <input type="checkbox" id="avec_xml" name="avec_xml" value="1">
-            produire et joindre le XML validé (obligatoire en EDI)
-          </label>
-        </div>
-        <button type="submit" class="btn btn-primary">Enregistrer (brouillon)</button>
-      </form>
-    </div>
-  </div>
-  <div class="card">
-    <header><span>Dépôt et accusé de réception</span></header>
-    <div class="body">
-      <form method="post" action="/liasse/depot">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="year" value="{{ exercice }}">
-        <input type="hidden" name="modele" value="{{ modele_choisi }}">
-        <div class="grid cols-3">
-          <div class="field">
-            <label for="jour">Date de dépôt</label>
-            <input type="date" id="jour" name="jour">
-          </div>
-          <div class="field">
-            <label for="accuse_le">Accusé de réception</label>
-            <input type="date" id="accuse_le" name="accuse_le">
-          </div>
-          <div class="field">
-            <label for="motif_rejet">Motif de rejet</label>
-            <input type="text" id="motif_rejet" name="motif_rejet" maxlength="500">
-          </div>
-        </div>
-        <p style="font-size:12px; margin:0 0 8px 0">
-          Date d'accusé renseignée : déclaration <strong>acceptée</strong> ; motif renseigné :
-          déclaration <strong>rejetée</strong> ; sinon : <strong>soumise</strong> (accusé en attente).
-        </p>
-        <button type="submit" class="btn">Enregistrer le dépôt</button>
-      </form>
-    </div>
   </div>
 </div>
 

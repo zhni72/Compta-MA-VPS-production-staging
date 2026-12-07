@@ -6,7 +6,7 @@ devine) et que l'exercice 2026 n'est pas affecte :
 - IR 2025 : bareme 6 tranches et deduction pour charges de famille de **500 DH**
   par personne (6 au maximum), contre 600 DH en 2026 ;
 - IS 2025 : grille transitoire corrigee en V7B (17,5 % si benefice net fiscal
-  <= 300 000 DH, 20 % au-dela, **31,25 %** >= 100 M DH, **39,25 %** etablissements
+  <= 300 000 DH, 20 % au-dela, **34 %** >= 100 M DH (regime general), **39,25 %** etablissements
   de credit, **18,75 %** CFC/ZAI) ;
 - cotisation minimale 2025 : 0,25 % des produits **hors TVA**, plancher 3 000 DH,
   exoneration 36 mois avec **butee 60 mois depuis la constitution** ;
@@ -47,7 +47,9 @@ def test_is_2025_grille_transitoire():
     taux = rates_ma.IS_RATES_BY_YEAR[2025]
     assert taux["small_profit"] == Decimal("0.175")
     assert taux["standard"] == Decimal("0.20")
-    assert taux["large_company"] == Decimal("0.3125")
+    assert taux["large_company"] == Decimal("0.34")
+    assert taux["special_20_large"] == Decimal("0.3125")
+    assert taux["middle_profit"] == Decimal("0.2275")
     assert taux["financial"] == Decimal("0.3925")
     assert taux["cfc"] == Decimal("0.1875")
     assert rates_ma.IS_SMALL_PROFIT_THRESHOLD_2025 == Decimal("300000")
@@ -125,7 +127,7 @@ def test_paie_2025_calculee_avec_ses_propres_taux():
 
 
 def test_compute_is_2025_applique_le_taux_transitoire():
-    """IS 2025 : 17,5 % <= 300 000 DH, 20 % au-dela, **31,25 %** >= 100 M DH."""
+    """IS 2025 : 17,5 % <= 300 000 DH, 20 % au-dela, **34 %** >= 100 M DH (regime general)."""
     from decimal import Decimal
 
     from app.core.rates_ma import compute_is
@@ -133,8 +135,13 @@ def test_compute_is_2025_applique_le_taux_transitoire():
     assert compute_is(Decimal("92000"), annee=2025) == Decimal("16100.00")
     assert compute_is(Decimal("300000"), annee=2025) == Decimal("52500.00")  # 17,5 %
     assert compute_is(Decimal("300001"), annee=2025) == Decimal("60000.20")  # 20 %
-    # Taux grandes entreprises 2025 corrige : 31,25 % (V6 : 35 % etait non conforme).
-    assert compute_is(Decimal("200000000"), annee=2025) == Decimal("62500000.00")
+    # Taux general 34 %, ancien taux specifique 31,25 % sous conditions.
+    assert compute_is(Decimal("200000000"), annee=2025) == Decimal("68000000.00")
+    assert compute_is(Decimal("200000000"), category="special_20", annee=2025) == Decimal("62500000.00")
+    assert compute_is(Decimal("1000000"), annee=2025) == Decimal("200000.00")
+    assert compute_is(Decimal("1000001"), annee=2025) == Decimal("227500.23")
+    assert compute_is(Decimal("100000000"), annee=2025) == Decimal("34000000.00")
+    assert compute_is(Decimal("1000000"), annee=2025, high_profit_history=True) == Decimal("340000.00")
     # Categories sectorielles 2025 corrigees : 39,25 % / 18,75 %.
     assert compute_is(Decimal("1000000"), category="financial", annee=2025) == Decimal(
         "392500.00"

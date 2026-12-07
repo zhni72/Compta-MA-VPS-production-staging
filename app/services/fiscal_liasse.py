@@ -9,7 +9,7 @@ References normatives
 ---------------------
 - **CGI art. 11** : charges non deductibles (amendes et penalites, provisions non
   dedu ctibles, etc.) — a **reintegrer** au resultat comptable.
-- **CGI art. 114** : **report deficitaire** sur les exercices suivants (la duree
+- **CGI art. 12** : **report deficitaire** sur les exercices suivants (la duree
   et les conditions doivent etre confirmees : voir CDC § 9.14, ambiguite A21).
 - **CGI art. 144** : **cotisation minimale** due lorsque son montant est
   **superieur** a l'IS ; les **acomptes** verses (compte **3453**) et les credits
@@ -39,11 +39,14 @@ from sqlalchemy.orm import Session
 from app.core.rates_ma import (
     compute_cotisation_minimale,
     compute_is,
+    resolve_is_rate,
     is_rates,
     money,
 )
 from app.models import Company, FiscalYear
 from app.services.accounting import AccountingError, get_fiscal_year
+from app.services.fiscal_deficits import etat_registre
+from app.services.fiscal_regime import etat_regime_is, regime_pour_calcul
 from app.services.reporting import income_statement, movements, year_bounds
 
 # ---------------------------------------------------------------------------
@@ -55,12 +58,8 @@ RACINE_CHIFFRE_AFFAIRES = "71"  # ventes de marchandises et produits
 COMPTE_TVA_COLLECTEE = "4455"  # TVA collectee (figure comptable CA TTC)
 CATEGORIE_IS_SOCIETE = "standard"  # societes : taux de droit commun (CGI art. 19)
 
-# Assiette de la cotisation minimale (CGI 2025 art. 144-I-B, rappel art. 9-I) :
-# produits **hors TVA** — chiffre d'affaires (71x), autres produits
-# d'exploitation (75x), produits financiers (76x) et subventions/dons (74x/77x).
-# Le compte de TVA collectee (4455) n'entre **jamais** dans la base : la loi
-# exclut explicitement la TVA (CM-1 V7B).
-RACINES_ASSIETTE_CM = ("71", "74", "75", "76", "77")
+# CGI art. 144-I-B et 9-I : classement PCGE hors TVA.
+RACINES_ASSIETTE_CM = ("711", "712", "718", "732", "733", "738", "716", "756", "75861", "75862")
 
 # ---------------------------------------------------------------------------
 # Catalogue des reintegrations / deductions (parametrable)
@@ -121,8 +120,8 @@ CATALOGUE_REINTEGRATIONS_PAR_CODE = {
 CATALOGUE_DEDUCTIONS_PAR_CODE = {
     rubrique["code"]: rubrique for rubrique in CATALOGUE_DEDUCTIONS
 }
-# Duree du report deficitaire : **non codee en dur** (CGI art. 114, ambiguite A21).
-DUREE_REPORT_DEFICITAIRE = None
+# CGI art. 12 : quatre exercices suivants, hors fraction amortissements admissible.
+DUREE_REPORT_DEFICITAIRE = 4
 
 
 class FiscalError(AccountingError):
@@ -212,7 +211,7 @@ def chiffre_affaires(db: Session, company_id: int, annee: int) -> dict:
     tva = Decimal("0")
     for ligne in movements(db, company_id, date_from, date_to):
         numero = ligne["account_number"]
-        if numero[:2] == RACINE_CHIFFRE_AFFAIRES:
+        if numero.startswith(("711", "712")):
             ca_ht += -ligne["solde"]  # produit : solde crediteur
         elif numero == COMPTE_TVA_COLLECTEE:
             tva += -ligne["solde"]
@@ -227,30 +226,25 @@ def chiffre_affaires(db: Session, company_id: int, annee: int) -> dict:
 
 
 def assiette_cotisation_minimale(db: Session, company_id: int, annee: int) -> dict:
-    """Base de la cotisation minimale : produits **hors TVA** (CGI art. 144-I-B).
-
-    Somme les soldes crediteurs inverses des comptes de produits des categories
-    visees par l'article 144-I-B du CGI (rappel de l'article 9-I) :
-
-    - `71x` : chiffre d'affaires (art. 9-I-A-1°) ;
-    - `75x` : autres produits d'exploitation (art. 9-I-A-5°) ;
-    - `76x` : produits financiers (art. 9-I-B) ;
-    - `74x` / `77x` : subventions et dons (art. 9-I-A-4°, art. 9-I-C-2°/4°).
-
-    Aucun compte de TVA n'entre dans la base : la loi assied la cotisation
-    minimale sur le montant **hors taxe sur la valeur ajoutee** (CM-1/CM-2 V7B).
+    """Assiette comptable indicative hors TVA (CGI art. 144-I-B).
+    Les comptes mixtes ou ajustements fiscaux non identifies exigent une revue.
     """
     date_from, date_to = year_bounds(annee)
     detail = {racine: money(0) for racine in RACINES_ASSIETTE_CM}
+    a_qualifier = []
     for ligne in movements(db, company_id, date_from, date_to):
-        racine = ligne["account_number"][:2]
-        if racine in detail:
-            detail[racine] = money(detail[racine] + (-ligne["solde"]))  # produit
+        numero = ligne["account_number"]
+        racine = next((r for r in RACINES_ASSIETTE_CM if numero.startswith(r)), None)
+        if racine is not None:
+            detail[racine] = money(detail[racine] - ligne["solde"])
+        elif numero in ("71", "73", "75", "758", "7586") and ligne["solde"]:
+            a_qualifier.append(numero)
     base = money(sum((detail[racine] for racine in RACINES_ASSIETTE_CM), Decimal("0")))
     return {
         "annee": annee,
         "detail": detail,
         "base_hors_tva": base,
+        "comptes_a_qualifier": a_qualifier,
     }
 
 
@@ -449,16 +443,18 @@ def calculer_is(
     *,
     reintegrations: dict[str, object] | None = None,
     deductions: dict[str, object] | None = None,
-    report_deficitaire: object = "0",
+    report_deficitaire: object | None = None,
     credits_impot: object = "0",
     acomptes: object | None = None,
     mois_activite: int | None = None,
     detection_automatique: bool = True,
+    categorie_is: str | None = None,
+    historique_100m: bool | None = None,
 ) -> dict:
     """Calcule le **resultat fiscal**, l'**IS**, la **cotisation minimale** et le solde.
 
     - **resultat fiscal** = resultat avant impot + reintegrations - deductions
-      - report deficitaire utilise (CGI art. 11 et 114) ;
+      - report deficitaire utilise (CGI art. 11 et 12) ;
     - **IS** : `compute_is` (taux de l'exercice, jamais code en dur) ;
     - **cotisation minimale** : `compute_cotisation_minimale` sur l'assiette
       **hors TVA** des produits (CGI art. 144-I-B, voir
@@ -467,8 +463,28 @@ def calculer_is(
       (`3453`) et les **credits d'impot** viennent en deduction du solde ;
     - les reintegrations non saisies sont **proposees** par detection automatique
       (comptes non deductibles par nature) et signalees comme telles.
+
+    **Regime d'IS (R01-B)** : `categorie_is` et `historique_100m` sont lus dans le
+    registre de qualification de l'exercice (`fiscal_regime.regime_pour_calcul`) ;
+    le regime de droit commun ne s'applique qu'a defaut de qualification. Aucun
+    regime derogatoire n'est deduit du montant du benefice.
+
+    **Report deficitaire (R06-B)** : sans saisie explicite (`report_deficitaire=None`),
+    le montant imputable est celui du **registre des deficits** (origines qualifiees,
+    delai CGI art. 12 verifie) et il est donc qualifie par construction. Une saisie
+    explicite reste possible (simulation) mais doit alors etre justifiee : le
+    controle `fiscal.report_deficitaire_non_qualifie` la signale.
     """
     exercice = get_fiscal_year(db, company.id, annee)
+    # R01-B : regime retenu par le registre de qualification, jamais devine.
+    regime_exercice = regime_pour_calcul(db, company.id, annee)
+    # Mise en securite : aucun parametre ne peut substituer le regime enregistre.
+    if categorie_is is not None and categorie_is != regime_exercice["regime"]:
+        raise FiscalError("Simulation de regime non autorisee : regime du registre uniquement.")
+    if historique_100m is not None and bool(historique_100m) != bool(regime_exercice["historique_100m"]):
+        raise FiscalError("Historique 100 M DH non substituable au registre.")
+    regime_calcul = regime_exercice["regime"]
+    historique = bool(regime_exercice["historique_100m"])
     base = resultat_avant_impot(db, company.id, annee)
     detail_reintegrations, propositions = _detail_reintegrations(
         db, company.id, annee, dict(reintegrations or {}), detection_automatique
@@ -483,17 +499,35 @@ def calculer_is(
     resultat_avant_report = money(
         base["resultat_avant_impot"] + total_reintegrations - total_deductions
     )
-    report_disponible = _montant(report_deficitaire, "report déficitaire")
-    report_utilise = money(
-        min(report_disponible, resultat_avant_report)
-        if resultat_avant_report > 0
-        else Decimal("0")
-    )
+    # QUARANTINE : lecture du registre, sans consommation automatique.
+    registre_report = etat_registre(db, company.id, annee,
+                                    resultat_avant_report=resultat_avant_report)
+    report_deja_impute = money(registre_report["total_consomme_exercice"])
+    benefice = max(resultat_avant_report, Decimal("0"))
+    if report_deficitaire is None:
+        report_disponible = registre_report["disponible_restant"]
+        report_complement_simulable = money(min(report_disponible,
+            max(benefice - report_deja_impute, Decimal("0"))))
+        # Les montants deja enregistres sont affiches ; le complement reste indicatif.
+        report_utilise = money(min(report_deja_impute, benefice))
+        report_source = "registre consultation provisoire"
+        report_restant = report_disponible
+    else:
+        # Saisie manuelle = hypothese totale de simulation, jamais une validation.
+        report_disponible = _montant(report_deficitaire, "report déficitaire")
+        report_utilise = money(min(report_disponible, benefice))
+        report_complement_simulable = money(max(report_utilise - report_deja_impute, Decimal("0")))
+        report_source = "saisie simulation provisoire"
+        report_restant = money(report_disponible - report_utilise)
+    report_utilisable = False
+    report_avant_imputation = money(report_disponible + report_deja_impute) if report_deficitaire is None else report_disponible
     resultat_fiscal = money(resultat_avant_report - report_utilise)
     deficit_constate = money(-resultat_fiscal) if resultat_fiscal < 0 else money(0)
 
     is_theorique = (
-        compute_is(resultat_fiscal, CATEGORIE_IS_SOCIETE, annee=annee)
+        compute_is(
+            resultat_fiscal, regime_calcul, annee=annee, high_profit_history=historique
+        )
         if resultat_fiscal > 0
         else money(0)
     )
@@ -544,8 +578,22 @@ def calculer_is(
         "total_deductions": total_deductions,
         "resultat_avant_report": resultat_avant_report,
         "report_deficitaire_disponible": report_disponible,
+        "report_deficitaire_avant_imputation": report_avant_imputation,
+        "report_deficitaire_deja_impute": report_deja_impute,
+        "report_deficitaire_complement_simulable": report_complement_simulable,
+        "report_deficitaire_qualifie": report_utilisable,
+        "report_deficitaire_source": report_source,
         "report_deficitaire_utilise": report_utilise,
-        "report_deficitaire_restant": money(report_disponible - report_utilise),
+        "report_deficitaire_restant": report_restant,
+        "fiscal_quarantine": True,
+        "regime": regime_calcul,
+        "regime_qualifie": regime_exercice["qualifie"],
+        "regime_source": regime_exercice["source"],
+        "regime_qualification_manquante": regime_exercice.get("qualification_manquante", False),
+        "regime_motif_qualification_manquante": regime_exercice.get(
+            "motif_qualification_manquante", ""
+        ),
+        "historique_100m": historique,
         "resultat_fiscal": resultat_fiscal,
         "deficit_constate": deficit_constate,
         "nature_resultat_fiscal": "benefice" if resultat_fiscal >= 0 else "deficit",
@@ -555,6 +603,7 @@ def calculer_is(
         "chiffre_affaires_ttc": affaires["chiffre_affaires_ttc"],
         "base_cotisation_minimale": assiette_cm["base_hors_tva"],
         "detail_base_cotisation_minimale": assiette_cm["detail"],
+        "cm_comptes_a_qualifier": assiette_cm["comptes_a_qualifier"],
         "cotisation_minimale": cotisation_minimale,
         "cotisation_minimale_due": cotisation_minimale_due,
         "mois_activite": mois,
@@ -571,7 +620,7 @@ def calculer_is(
                 else "dates reelles de la societe (constitution / debut d'exploitation)"
             ),
         },
-        "taux_is_exercice": str(is_rates(annee)["standard"]),
+        "taux_is_exercice": str(resolve_is_rate(resultat_fiscal, regime_calcul, annee, high_profit_history=historique)) if resultat_fiscal > 0 else str(is_rates(annee)["standard"]),
         "impot_du": impot_du,
         "acomptes_verses": acomptes_verses,
         "credits_impot": credits,
@@ -622,7 +671,7 @@ def controles_fiscaux(
     Bloquants : **exercice non clos** (comptes definitifs exiges, P1.6) et
     **balance desequilibree**. Avertissements : charges non deductibles detectees
     non reintegrees (CGI art. 11), **cotisation minimale superieure a l'IS**
-    (CGI art. 144), deficit a reporter (CGI art. 114), solde d'impot.
+    (CGI art. 144), deficit a reporter (CGI art. 12), solde d'impot.
     """
     controles: list[dict] = []
 
@@ -654,6 +703,23 @@ def controles_fiscaux(
             "impossible.",
         )
     calcul = calcul or calculer_is(db, company, annee)
+    ajouter("fiscal.quarantaine", "bloquant", 'LAC-FISCAL-QUARANTINE : opérations fiscales définitives suspendues ; consultation et simulation uniquement.')
+    if not calcul.get("report_deficitaire_qualifie", False):
+        ajouter("fiscal.report_deficitaire_non_qualifie", "bloquant",
+                "Simulation uniquement : origine, nature et consommations du deficit a justifier (CGI art. 12).")
+    # R01-B : le regime d'IS de l'exercice n'est jamais devine. Tant que la
+    # qualification n'est pas saisie (benefice >= 100 M DH : CGI art. 247-XXXVII-A),
+    # la liasse ne peut pas etre deposee (le taux applique serait non justifie).
+    regime_is = etat_regime_is(db, company, annee, bnf=calcul["resultat_avant_report"])
+    if regime_is["a_qualifier"]:
+        ajouter("fiscal.regime_is_a_qualifier", "bloquant", regime_is["motif_a_qualifier"])
+    # R06-B : delais de report deficitaire (CGI art. 12) — information du contribuable.
+    deficits = etat_registre(db, company.id, annee)
+    if deficits["messages"]:
+        ajouter("fiscal.deficits_perimes", "avertissement", " ".join(deficits["messages"]))
+    if calcul.get("cm_comptes_a_qualifier"):
+        ajouter("fiscal.cm_comptes_a_qualifier", "bloquant",
+                "Ventilation CM a justifier : " + ", ".join(calcul["cm_comptes_a_qualifier"]))
     non_reintegrees = [
         proposition
         for proposition in calcul["propositions_reintegration"]
@@ -683,7 +749,7 @@ def controles_fiscaux(
             "fiscal.deficit_reportable",
             "avertissement",
             f"Déficit fiscal de {calcul['deficit_constate']} DH : report sur les "
-            "exercices suivants (CGI art. 114) — durée et conditions à confirmer "
+            "quatre exercices suivants (CGI art. 12), sauf fraction amortissements admissible — justification requise "
             "(CDC § 9.14, ambiguïté A21).",
         )
     if calcul["solde_a_payer"]:
@@ -732,4 +798,3 @@ def dossier_is(db: Session, company: Company, annee: int, **parametres: object) 
         "balance": reconciliation_balance(db, company.id, annee),
         "controles": controles_fiscaux(db, company, annee, calcul=calcul),
     }
-
