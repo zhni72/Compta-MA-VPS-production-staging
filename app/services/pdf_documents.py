@@ -251,32 +251,124 @@ COLONNE_MONTANT = Colonne("Montant", largeur=35, alignement="right")
 
 
 def _lignes_postes(postes: list[dict]) -> list[list[str]]:
-    """Lignes « poste + detail des comptes » (le poste porte le sous-total)."""
+    """Lignes « poste + detail des comptes » (le poste porte le sous-total).
+
+    Les montants affiches sont les montants **presentes** (`montant`), c'est-a-dire
+    lus selon la nature du poste (actif debiteur positif / passif crediteur
+    positif). Le solde comptable brut reste disponible pour les controles mais
+    n'est jamais imprime : aucun signe aberrant a l'ecran ni au PDF.
+    """
     lignes: list[list[str]] = []
     for poste in postes:
-        lignes.append([poste["racine"], poste["libelle"], format_montant(poste["solde"])])
+        montant = poste.get("montant", poste.get("solde", 0))
+        lignes.append([poste["racine"], poste["libelle"], format_montant(montant)])
         for compte in poste["comptes"]:
             lignes.append(
                 [
                     compte["compte"],
                     f"     {compte['libelle']}",
-                    format_montant(compte["solde"]),
+                    format_montant(compte.get("montant", compte.get("solde", 0))),
                 ]
             )
     return lignes or [["—", "Aucun mouvement sur la periode", format_montant(0)]]
 
 
-def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
-    """Bilan PDF : **brut / amortissements et provisions / net**, equilibre controle.
+def _indenter(niveau: int) -> str:
+    """Decalage des niveaux de rubrique du modele normal CGNC."""
+    return "     " * max(0, niveau - 1)
 
-    La colonne « net » est le brut diminue des amortissements et provisions
-    (presentation CGNC) : le total net est reconcilie avec le total affiche a
-    l'ecran (bilan simplifie), l'ecart etant precisement les amortissements et
-    provisions reclasses en deduction de l'actif.
+
+def _lignes_actif_reglementaire(actif: list[dict]) -> list[list[str]]:
+    """Lignes du tableau reglementaire de l'actif (brut / amortissements / net)."""
+    lignes: list[list[str]] = []
+    for ligne in actif:
+        niveau = int(ligne.get("niveau", 1))
+        libelle = f"{_indenter(niveau)}{ligne['libelle']}"
+        if ligne.get("brut") is None:
+            lignes.append([libelle, "", "", "", ""])
+            continue
+        lignes.append(
+            [
+                libelle,
+                format_montant(ligne["brut"]),
+                format_montant(ligne.get("amortissements") or 0),
+                format_montant(ligne.get("net") or 0),
+                _format_ou_vide(ligne.get("net_precedent")),
+            ]
+        )
+    return lignes
+
+
+def _lignes_passif_reglementaire(passif: list[dict]) -> list[list[str]]:
+    """Lignes du tableau reglementaire du passif (exercice N et N-1)."""
+    lignes: list[list[str]] = []
+    for ligne in passif:
+        niveau = int(ligne.get("niveau", 1))
+        libelle = f"{_indenter(niveau)}{ligne['libelle']}"
+        if ligne.get("montant") is None:
+            lignes.append([libelle, "", ""])
+            continue
+        lignes.append(
+            [
+                libelle,
+                format_montant(ligne["montant"]),
+                _format_ou_vide(ligne.get("montant_precedent")),
+            ]
+        )
+    return lignes
+
+
+def _format_ou_vide(valeur: object) -> str:
+    """Montant formate, ou vide lorsque la donnee n'existe pas (jamais inventee)."""
+    return "" if valeur is None else format_montant(valeur)
+
+
+def pdf_bilan(db: Session, company: Company, exercice: int, *, mode: str = "complet") -> bytes:
+    """Bilan PDF au **modele normal CGNC** : brut / amortissements / net, N et N-1.
+
+    Deux niveaux de lecture, explicitement separes pour eviter toute ambiguite :
+
+    * les tableaux **reglementaires** de l'actif et du passif (rubriques du modele
+      normal, colonnes Brut / Amortissements et provisions / Net N / Net N-1) ;
+    * l'**etat interne detaille** (postes et comptes) qui sert a la reconciliation
+      au centime avec l'ecran, clairement identifie comme tel.
+
+    Aucune donnee n'est inventee : si l'exercice N-1 ne porte pas de mouvements,
+    les colonnes comparatives restent vides et la mention l'indique.
     """
+    if mode not in ("complet", "synthese", "interne"):
+        raise ValueError("Mode de bilan inconnu")
+    from app.core.config import settings
     date_from, date_to = reporting.year_bounds(exercice)
     bilan = bilan_normal(db, company.id, date_from, date_to)
     provisoire = mention_provisoire(db, company.id, exercice)
+
+    # Le total general est porte par le pied de tableau (`total=`) : la derniere
+    # ligne de la structure reglementaire est donc retiree du corps pour ne pas
+    # imprimer deux fois le meme total.
+    lignes_actif_reglementaire = _lignes_actif_reglementaire(
+        bilan["actif_reglementaire"][:-1]
+    )
+    total_actif = [
+        "TOTAL GENERAL ACTIF (I + II + III)",
+        format_montant(bilan["total_actif_brut"]),
+        format_montant(bilan["total_deductions"]),
+        format_montant(bilan["total_actif_net_reglementaire"]),
+        _format_ou_vide(bilan["actif_reglementaire"][-1].get("net_precedent"))
+        if bilan["actif_reglementaire"]
+        else "",
+    ]
+
+    lignes_passif_reglementaire = _lignes_passif_reglementaire(
+        bilan["passif_reglementaire"][:-1]
+    )
+    total_passif = [
+        "TOTAL GENERAL PASSIF (I + II + III)",
+        format_montant(bilan["total_general_passif"]),
+        _format_ou_vide(bilan["passif_reglementaire"][-1].get("montant_precedent"))
+        if bilan["passif_reglementaire"]
+        else "",
+    ]
 
     lignes_passif = _lignes_postes(bilan["passif"])
     lignes_passif.append(
@@ -285,7 +377,29 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
 
     tableaux = [
         Tableau(
-            titre="ACTIF — valeurs brutes (postes et comptes)",
+            titre="ACTIF — MODELE NORMAL CGNC (brut / amortissements / net)",
+            colonnes=(
+                Colonne("Rubriques et postes", largeur=58),
+                Colonne("Brut", largeur=23, alignement="right"),
+                Colonne("Amort. et prov.", largeur=23, alignement="right"),
+                Colonne("Net N", largeur=23, alignement="right"),
+                Colonne("Net N-1", largeur=23, alignement="right"),
+            ),
+            lignes=lignes_actif_reglementaire,
+            total=total_actif,
+        ),
+        Tableau(
+            titre="PASSIF — MODELE NORMAL CGNC (exercices N et N-1)",
+            colonnes=(
+                Colonne("Rubriques et postes", largeur=90),
+                Colonne("Exercice N", largeur=30, alignement="right"),
+                Colonne("Exercice N-1", largeur=30, alignement="right"),
+            ),
+            lignes=lignes_passif_reglementaire,
+            total=total_passif,
+        ),
+        Tableau(
+            titre="ACTIF DETAILLE — etat interne (postes et comptes)",
             colonnes=(COLONNE_COMPTE, COLONNE_LIBELLE, COLONNE_MONTANT),
             lignes=_lignes_postes(bilan["actif"]),
             total=["", "TOTAL ACTIF BRUT", format_montant(bilan["total_actif_brut"])],
@@ -301,7 +415,7 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
             ],
         ),
         Tableau(
-            titre="PASSIF",
+            titre="PASSIF DETAILLE — etat interne (postes et comptes)",
             colonnes=(COLONNE_COMPTE, COLONNE_LIBELLE, COLONNE_MONTANT),
             lignes=lignes_passif,
             total=[
@@ -313,8 +427,8 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
         Tableau(
             titre="CONTROLES",
             colonnes=(
-                Colonne("Controle", largeur=95),
-                Colonne("Valeur", largeur=55, alignement="right"),
+                Colonne("Controle", largeur=110),
+                Colonne("Valeur", largeur=40, alignement="right"),
             ),
             lignes=[
                 [
@@ -330,6 +444,18 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
                     "EQUILIBRE" if bilan["equilibre"] else "ECART A JUSTIFIER",
                 ],
                 [
+                    "Actif net du modele normal = total general passif",
+                    "OK" if bilan["controles"]["actif_net_egal_passif"] else "A JUSTIFIER",
+                ],
+                [
+                    "Amortissements ou provisions inscrits au passif",
+                    ", ".join(bilan["controles"]["amortissements_au_passif"]) or "AUCUN",
+                ],
+                [
+                    "Solde 119 non justifie par les a-nouveaux (a rapprocher)",
+                    ", ".join(bilan["controles"]["comptes_119_a_justifier"]) or "AUCUN",
+                ],
+                [
                     "Total actif affiche a l'ecran (bilan simplifie)",
                     format_montant(bilan["ecran_total_actif"]),
                 ],
@@ -341,19 +467,51 @@ def pdf_bilan(db: Session, company: Company, exercice: int) -> bytes:
                     "Coherence avec l'ecran",
                     "OK" if bilan["coherent_avec_ecran"] else "A VERIFIER",
                 ],
+                ["Comptes non ventiles (a justifier)", ", ".join(bilan["controles"]["non_ventiles_actif"] + bilan["controles"]["non_ventiles_passif"]) or "AUCUN"],
+                ["Solde 119 a rapprocher", format_montant(bilan["controles"]["solde_119_a_justifier"])],
+                ["Comparatif N-1", "DISPONIBLE" if bilan["comparatif"]["disponible"] else "NON DISPONIBLE"],
             ],
         ),
+        Tableau(
+            titre="MENTION SUR LE COMPARATIF",
+            colonnes=(Colonne("Comparatif N-1", largeur=150),),
+            lignes=[[bilan["comparatif"]["mention"]]],
+        ),
     ]
+    # Les deux exports web sont distincts. Le mode complet est conserve pour
+    # les appels historiques internes et ne constitue pas un etat certifie.
+    if mode == "synthese":
+        tableaux = tableaux[:2] + tableaux[5:]
+        titre = f"BILAN - exercice {exercice}"
+        sous_titre = "Présentation de travail selon le CGNC - validation requise"
+    elif mode == "interne":
+        tableaux = tableaux[2:6]
+        titre = f"BILAN DETAILLE - exercice {exercice}"
+        sous_titre = "Etat comptable interne - ne constitue pas un etat de synthese reglementaire"
+    else:
+        titre = f"BILAN - exercice {exercice}"
+        sous_titre = "Bilan de travail selon le CGNC et annexe interne - validation requise"
+    entete = _entete(company, exercice, date_from, date_to)
+    if settings.is_demo:
+        entete.insert(0, "DEMO - Donnees fictives de formation, sans valeur comptable ni fiscale.")
     document = _document(
-        titre=f"BILAN - exercice {exercice}",
-        sous_titre="Etats de synthese CGNC, modele normal (brut / amortissements / net)",
-        entete=_entete(company, exercice, date_from, date_to),
+        titre=titre,
+        sous_titre=sous_titre,
+        entete=entete,
         tableaux=tableaux,
         pied="Document genere par Compta MA - conservation obligatoire 10 ans (CGNC / CGI).",
         provisoire=provisoire,
     )
     return rendre_pdf(document)
 
+
+
+def pdf_bilan_synthese(db: Session, company: Company, exercice: int) -> bytes:
+    return pdf_bilan(db, company, exercice, mode="synthese")
+
+
+def pdf_bilan_detaille(db: Session, company: Company, exercice: int) -> bytes:
+    return pdf_bilan(db, company, exercice, mode="interne")
 
 
 def pdf_cpc(db: Session, company: Company, exercice: int) -> bytes:
@@ -1961,4 +2119,3 @@ def pdf_tableau_cessions(db: Session, company: Company, exercice: int) -> bytes:
         provisoire=mention_provisoire(db, company.id, exercice),
     )
     return rendre_pdf(document)
-

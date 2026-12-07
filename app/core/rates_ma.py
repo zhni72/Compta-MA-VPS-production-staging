@@ -313,7 +313,7 @@ SOURCES_REFERENTIELS: dict[int, list[dict[str, str]]] = {
             "statut": "documente",
         },
         {
-            "element": "IS — taux grandes entreprises (> 100 M DH)",
+            "element": "IS — taux grandes entreprises (>= 100 M DH)",
             "valeur": "35 %",
             "base": "benefice net fiscal",
             "source": "CGI (edition 2026 fournie au projet)",
@@ -351,7 +351,7 @@ SOURCES_REFERENTIELS: dict[int, list[dict[str, str]]] = {
         },
         {
             "element": "Frais professionnels",
-            "valeur": "35 % plafonne 2 500 DH/mois jusqu'a 55 000 DH, 25 % au-dela",
+            "valeur": "35 % jusqu'a 78 000 DH de brut annuel imposable, 25 % au-dela (plafond annuel 35 000 DH)",
             "base": "brut imposable",
             "source": "CGI art. 59 (edition 2026 fournie au projet)",
             "statut": "documente",
@@ -580,7 +580,11 @@ def compute_is(
     if benefice <= 0:
         return money(0)
     if category == "standard":
-        if benefice > IS_LARGE_COMPANY_THRESHOLD:
+        # CGI 2026 art. 19-I-B : seuil inclusif. Le bareme transitoire 2025
+        # reste a rapprocher par categorie (art. 247-XXXVII) avant correction.
+        if benefice > IS_LARGE_COMPANY_THRESHOLD or (
+            (annee is None or int(annee) == 2026) and benefice == IS_LARGE_COMPANY_THRESHOLD
+        ):
             category = "large_company"
         else:
             seuil_reduit = IS_SMALL_PROFIT_THRESHOLD_BY_YEAR.get(int(annee or 0))

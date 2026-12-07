@@ -48,9 +48,22 @@
     <div class="hint">Solde créditeur du compte 441</div>
   </div>
   <div class="kpi {{ 'negative' if echeance_tva_en_retard else '' }}">
-    <div class="label">Prochaine échéance TVA ({{ echeance_tva_periode }})</div>
+    <div class="label">{% if echeance_tva_statut == 'en_retard' %}Échéance TVA en retard{% elif echeance_tva_statut == 'aujourd_hui' %}Échéance TVA aujourd’hui{% elif echeance_tva_statut == 'declaree' %}TVA déclarée{% else %}Prochaine échéance TVA{% endif %} ({{ echeance_tva_periode }})</div>
     <div class="value" style="font-size:17px">{{ echeance_tva | date_fr }}</div>
-    <div class="hint">Télédéclaration et télépaiement avant fin du mois suivant (SIMPL-TVA, CGI art. 110/111){{ ' — période non déclarée' if echeance_tva_en_retard else '' }}</div>
+    <div class="hint">
+      <strong>{{ echeance_tva_libelle_statut }}</strong> —
+      {% if echeance_tva_statut == 'en_retard' %}
+      période non déclarée à ce jour : la déclaration et le paiement sont exigibles
+      depuis le {{ echeance_tva | date_fr }}.
+      {% elif echeance_tva_statut == 'aujourd_hui' %}
+      dernière journée utile pour télédéclarer et télépayer.
+      {% elif echeance_tva_statut == 'declaree' %}
+      période déclarée ; aucune échéance en attente sur l'exercice.
+      {% else %}
+      télédéclaration et télépaiement avant fin du mois suivant (SIMPL-TVA,
+      CGI art. 110/111).
+      {% endif %}
+    </div>
   </div>
 </div>
 

@@ -10,7 +10,8 @@
   </div>
   <div class="actions">
     <button class="btn" type="button" onclick="window.print()">Imprimer</button>
-    <a class="btn btn-primary" href="/etats/bilan/pdf?year={{ exercice }}">⬇ Bilan PDF</a>
+    <a class="btn btn-primary" href="/etats/bilan/pdf?year={{ exercice }}">⬇ Bilan de synthèse PDF</a>
+    <a class="btn" href="/etats/bilan-detaille/pdf?year={{ exercice }}">⬇ Bilan détaillé (interne)</a>
     <a class="btn" href="/etats/esg/pdf?year={{ exercice }}">⬇ ESG PDF</a>
     <a class="btn" href="/etats/etic/pdf?year={{ exercice }}">⬇ ETIC PDF</a>
     <a class="btn" href="/etats/cpc?year={{ exercice }}">CPC</a>
@@ -43,6 +44,105 @@
 </div>
 
 <div class="card">
+  <header><span>Bilan — présentation de travail selon le CGNC (exercice {{ exercice }})</span></header>
+  <div class="body tight table-wrap">
+    {% if bilan.controles.non_ventiles_actif or bilan.controles.non_ventiles_passif or bilan.controles.comptes_119_a_justifier %}
+    <p><strong>À JUSTIFIER AVANT VALIDATION :</strong> comptes non ventilés : {{ (bilan.controles.non_ventiles_actif + bilan.controles.non_ventiles_passif) | join(', ') }} ; solde 119 à rapprocher : {{ bilan.controles.solde_119_a_justifier | amount }} DH.</p>
+    {% endif %}
+    <h3 style="margin:6px 0 8px">Actif</h3>
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Rubriques et postes</th>
+          <th class="num">Brut</th>
+          <th class="num">Amort. et prov.</th>
+          <th class="num">Net {{ exercice }}</th>
+          <th class="num">Net {{ exercice - 1 }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {# Le total general est imprime par le pied de tableau : la derniere ligne
+           de la structure reglementaire n'est pas repetee dans le corps. #}
+        {% for ligne in bilan.actif_reglementaire[:-1] %}
+        <tr{% if ligne.niveau == 0 %} style="background:var(--grey-bg)"{% endif %}>
+          <td style="padding-left:{{ 0 if ligne.niveau < 2 else 14 }}px">
+            {% if ligne.niveau == 2 %}<strong>{{ ligne.libelle }}</strong>
+            {% else %}{{ ligne.libelle }}{% endif %}
+          </td>
+          {% if ligne.brut is none %}
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          {% else %}
+          <td class="num">{{ ligne.brut | amount }}</td>
+          <td class="num">{{ (ligne.amortissements or 0) | amount }}</td>
+          <td class="num"><strong>{{ (ligne.net or 0) | amount }}</strong></td>
+          <td class="num">{{ ligne.net_precedent | amount if ligne.net_precedent is not none else '—' }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td>TOTAL GÉNÉRAL ACTIF (I + II + III)</td>
+          <td class="num">{{ bilan.total_actif_brut | amount }}</td>
+          <td class="num">{{ bilan.total_deductions | amount }}</td>
+          <td class="num">{{ bilan.total_actif_net_reglementaire | amount }}</td>
+          <td class="num">{{ bilan.actif_reglementaire[-1].net_precedent | amount if bilan.comparatif.disponible else '—' }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <header><span>Passif — modèle normal du CGNC (exercices {{ exercice }} et {{ exercice - 1 }})</span></header>
+  <div class="body tight table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Rubriques et postes</th>
+          <th class="num">Exercice {{ exercice }}</th>
+          <th class="num">Exercice {{ exercice - 1 }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ligne in bilan.passif_reglementaire[:-1] %}
+        <tr{% if ligne.niveau == 0 %} style="background:var(--grey-bg)"{% endif %}>
+          <td style="padding-left:{{ 0 if ligne.niveau < 2 else 14 }}px">
+            {% if ligne.niveau == 2 %}<strong>{{ ligne.libelle }}</strong>
+            {% else %}{{ ligne.libelle }}{% endif %}
+          </td>
+          {% if ligne.montant is none %}
+          <td class="num">—</td>
+          <td class="num">—</td>
+          {% else %}
+          <td class="num"><strong>{{ ligne.montant | amount }}</strong></td>
+          <td class="num">{{ ligne.montant_precedent | amount if ligne.montant_precedent is not none else '—' }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td>TOTAL GÉNÉRAL PASSIF (I + II + III)</td>
+          <td class="num">{{ bilan.total_general_passif | amount }}</td>
+          <td class="num">{{ bilan.passif_reglementaire[-1].montant_precedent | amount if bilan.comparatif.disponible else '—' }}</td>
+        </tr>
+      </tfoot>
+    </table>
+    <p class="field-help" style="margin-top:10px">
+      {{ bilan.comparatif.mention }}
+      {% if not bilan.comparatif.disponible %}
+      Aucune colonne comparative n'est renseignée : les cellules restent vides
+      plutôt que reconstituées.
+      {% endif %}
+    </p>
+  </div>
+</div>
+
+<div class="card">
   <form class="filters" method="get" action="/etats/bilan">
     <div class="field">
       <label for="year">Exercice</label>
@@ -70,7 +170,7 @@
   </form>
 
   <div class="body tight table-wrap">
-    <h3 style="margin:6px 0 8px">Actif — valeurs brutes</h3>
+    <h3 style="margin:6px 0 8px">Actif détaillé — état interne (postes et comptes, montants présentés)</h3>
     <table class="data">
       <thead>
         <tr><th>Poste</th><th>Libellé</th><th class="num">Montant</th></tr>
@@ -80,13 +180,13 @@
         <tr style="background:var(--grey-bg)">
           <td class="code"><strong>{{ poste.racine }}</strong></td>
           <td><strong>{{ poste.libelle }}</strong></td>
-          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+          <td class="num"><strong>{{ poste.montant | amount }}</strong></td>
         </tr>
         {% for c in poste.comptes %}
         <tr>
           <td class="code">{{ c.compte }}</td>
           <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
-          <td class="num">{{ c.solde | amount }}</td>
+          <td class="num">{{ c.montant | amount }}</td>
         </tr>
         {% endfor %}
         {% else %}
@@ -111,13 +211,13 @@
         <tr style="background:var(--grey-bg)">
           <td class="code"><strong>{{ poste.racine }}</strong></td>
           <td><strong>{{ poste.libelle }}</strong></td>
-          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+          <td class="num"><strong>{{ poste.montant | amount }}</strong></td>
         </tr>
         {% for c in poste.comptes %}
         <tr>
           <td class="code">{{ c.compte }}</td>
           <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
-          <td class="num">{{ c.solde | amount }}</td>
+          <td class="num">{{ c.montant | amount }}</td>
         </tr>
         {% endfor %}
         {% else %}
@@ -132,7 +232,7 @@
       </tfoot>
     </table>
 
-    <h3 style="margin:18px 0 8px">Passif</h3>
+    <h3 style="margin:18px 0 8px">Passif détaillé — état interne (postes et comptes, montants présentés)</h3>
     <table class="data">
       <thead>
         <tr><th>Poste</th><th>Libellé</th><th class="num">Montant</th></tr>
@@ -142,13 +242,13 @@
         <tr style="background:var(--grey-bg)">
           <td class="code"><strong>{{ poste.racine }}</strong></td>
           <td><strong>{{ poste.libelle }}</strong></td>
-          <td class="num"><strong>{{ poste.solde | amount }}</strong></td>
+          <td class="num"><strong>{{ poste.montant | amount }}</strong></td>
         </tr>
         {% for c in poste.comptes %}
         <tr>
           <td class="code">{{ c.compte }}</td>
           <td>&nbsp;&nbsp;&nbsp;&nbsp;{{ c.libelle }}</td>
-          <td class="num">{{ c.solde | amount }}</td>
+          <td class="num">{{ c.montant | amount }}</td>
         </tr>
         {% endfor %}
         {% else %}

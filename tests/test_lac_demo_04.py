@@ -34,11 +34,17 @@ from app.services.accounting import (
     validate_entry,
 )
 from app.services.vat import (
+    STATUT_ECHEANCE_A_VENIR,
+    STATUT_ECHEANCE_AUJOURDHUI,
+    STATUT_ECHEANCE_DECLAREE,
+    STATUT_ECHEANCE_EN_RETARD,
     VAT_CLASSIC_FILING_DAY,
     VAT_MODE_CLASSIQUE,
     current_vat_period,
+    libelle_statut_echeance_tva,
     prochaine_echeance_tva,
     sources_echeance_tva,
+    statut_echeance_tva,
     vat_deadline,
 )
 
@@ -179,6 +185,40 @@ class TestTvaPeriodesEtEcheances:
         assert echeance["periode"] == "2026-T1"
         assert echeance["echeance"] == date(2026, 4, 30)
 
+    def test_echeance_depassee_signalee_en_retard_au_05_12_2026(self, db):
+        # Date de reference de la recette : le 05/12/2026, l'echeance du
+        # 28/02/2026 (periode 01/2026, regime mensuel) est passee et non
+        # declaree. Elle ne doit jamais etre presentee comme « a venir ».
+        echeance = prochaine_echeance_tva(
+            db, 1, "mensuel", 2026, today=date(2026, 12, 5)
+        )
+        assert echeance["periode"] == "2026-01"
+        assert echeance["echeance"] == date(2026, 2, 28)
+        assert echeance["statut"] == STATUT_ECHEANCE_EN_RETARD
+        assert echeance["libelle_statut"] == "En retard"
+        assert echeance["en_retard"] is True
+
+    def test_classification_des_echeances_tva(self):
+        jour = date(2026, 12, 5)
+        assert (
+            statut_echeance_tva(date(2026, 2, 28), jour, declaree=False)
+            == STATUT_ECHEANCE_EN_RETARD
+        )
+        assert (
+            statut_echeance_tva(date(2026, 12, 5), jour, declaree=False)
+            == STATUT_ECHEANCE_AUJOURDHUI
+        )
+        assert (
+            statut_echeance_tva(date(2026, 12, 31), jour, declaree=False)
+            == STATUT_ECHEANCE_A_VENIR
+        )
+        assert (
+            statut_echeance_tva(date(2026, 2, 28), jour, declaree=True)
+            == STATUT_ECHEANCE_DECLAREE
+        )
+        assert libelle_statut_echeance_tva(STATUT_ECHEANCE_A_VENIR) == "A venir"
+        assert libelle_statut_echeance_tva("inconnu") == "inconnu"
+
     def test_tableau_de_bord_suit_le_regime_du_dossier(self, db, ctx, client):
         ctx["company"].vat_regime = "mensuel"
         db.commit()
@@ -237,6 +277,43 @@ class TestBilanWebCgnc:
         )
         assert "2834" in {l["account_number"] for l in simplifie["passif"]}
 
+    def test_page_bilan_avec_comparatif_n_moins_1(self, db, ctx, client):
+        # Exercice N-1 reellement mouvemente : la colonne comparative est
+        # renseignee et chaque total general n'apparait qu'une seule fois.
+        _ecriture(
+            db, ctx,
+            [
+                {"account_number": "5141", "debit": "80000"},
+                {"account_number": "1111", "credit": "80000"},
+            ],
+            "Capital 2025", jour=date(2025, 6, 30), annee=2025,
+        )
+        self._dossier_amorti(db, ctx)
+        _connecter(client)
+        page = client.get("/etats/bilan?year=2026")
+        assert page.status_code == 200
+        assert page.text.count("TOTAL GÉNÉRAL ACTIF (I + II + III)") == 1
+        assert page.text.count("TOTAL GÉNÉRAL PASSIF (I + II + III)") == 1
+        assert "Comparatif exercice 2025" in page.text
+
+    def test_cgnc01_pdf_synthese_et_detail_distincts(self, db, ctx, monkeypatch):
+        from app.services import pdf_documents as pdf
+        self._dossier_amorti(db, ctx)
+        documents = []
+        def capture(document):
+            documents.append(document)
+            return b"%PDF-test"
+        monkeypatch.setattr(pdf, "rendre_pdf", capture)
+        pdf.pdf_bilan_synthese(db, ctx["company"], 2026)
+        pdf.pdf_bilan_detaille(db, ctx["company"], 2026)
+        assert len(documents) == 2
+        titres_synthese = [t.titre for t in documents[0].tableaux]
+        titres_interne = [t.titre for t in documents[1].tableaux]
+        assert len(titres_synthese) == 4
+        assert len(titres_interne) == 4
+        assert not any("DETAILLE" in t for t in titres_synthese)
+        assert not any("MODELE NORMAL" in t for t in titres_interne)
+
     def test_page_bilan_presente_brut_amortissements_net(self, client):
         _connecter(client)
         page = client.get("/etats/bilan?year=2026")
@@ -275,6 +352,76 @@ class TestBilanWebCgnc:
             c["compte"] for poste in bilan["passif"] for c in poste["comptes"]
         }
         assert comptes_passif.isdisjoint({"3911", "3942", "3950", "5900"})
+
+    # -- Presentation reglementaire (modele normal CGNC) --------------------
+    def _ligne(self, lignes, prefixe):
+        return next(l for l in lignes if l["libelle"].startswith(prefixe))
+
+    def test_tableau_actif_reglementaire_brut_amort_net(self, db, ctx):
+        self._dossier_amorti(db, ctx)
+        bilan = synthese.bilan_normal(db, ctx["company"].id, DEBUT_2026, FIN_2026)
+        immobilisations = self._ligne(
+            bilan["actif_reglementaire"], "Immobilisations corporelles"
+        )
+        assert immobilisations["brut"] == Decimal("60000.00")
+        assert immobilisations["amortissements"] == Decimal("12000.00")
+        assert immobilisations["net"] == Decimal("48000.00")
+        total = bilan["actif_reglementaire"][-1]
+        assert total["libelle"] == "TOTAL GENERAL ACTIF (I + II + III)"
+        assert total["brut"] == Decimal("100000.00")
+        assert total["amortissements"] == Decimal("12000.00")
+        assert total["net"] == Decimal("88000.00")
+        assert total["net"] == bilan["total_actif_net_reglementaire"] == bilan["actif_net"]
+
+    def test_tableau_passif_reglementaire_egale_actif_net(self, db, ctx):
+        self._dossier_amorti(db, ctx)
+        bilan = synthese.bilan_normal(db, ctx["company"].id, DEBUT_2026, FIN_2026)
+        total = bilan["passif_reglementaire"][-1]
+        assert total["libelle"] == "TOTAL GENERAL PASSIF"
+        assert total["montant"] == bilan["actif_net"]
+        assert total["montant"] == bilan["total_general_passif"]
+        assert bilan["total_capitaux_propres"] == Decimal("88000.00")
+        # La perte de l'exercice figure explicitement au passif (signe -).
+        resultat = self._ligne(bilan["passif_reglementaire"], "RESULTAT NET DE L'EXERCICE")
+        assert resultat["montant"] == Decimal("-12000.00")
+
+    def test_comparatif_non_disponible_sans_mouvement_n_moins_1(self, db, ctx):
+        # Aucune donnee inventee : sans mouvement sur l'exercice precedent, les
+        # colonnes N-1 restent vides et une mention explicite est produite.
+        self._dossier_amorti(db, ctx)
+        bilan = synthese.bilan_normal(db, ctx["company"].id, DEBUT_2026, FIN_2026)
+        assert bilan["comparatif"]["disponible"] is False
+        assert bilan["comparatif"]["exercice"] == 2025
+        assert "aucun mouvement" in bilan["comparatif"]["mention"]
+        assert all(
+            l["net_precedent"] is None for l in bilan["actif_reglementaire"]
+        )
+        assert all(
+            l["montant_precedent"] is None for l in bilan["passif_reglementaire"]
+        )
+
+    def test_deficit_119x_conserve_au_passif_sans_compensation(self, db, ctx):
+        # Non-compensation CGNC : un report deficitaire (119x debiteur) reste au
+        # passif en diminution des capitaux propres, jamais bascule a l'actif.
+        _ecriture(db, ctx, [
+            {"account_number": "1191", "debit": "30000"},
+            {"account_number": "5141", "debit": "20000"},
+            {"account_number": "1111", "credit": "50000"},
+        ], "Report deficitaire")
+        bilan = synthese.bilan_normal(db, ctx["company"].id, DEBUT_2026, FIN_2026)
+        assert bilan["total_capitaux_propres"] == Decimal("20000.00")
+        comptes_passif = {
+            c["compte"] for poste in bilan["passif"] for c in poste["comptes"]
+        }
+        assert "1191" in comptes_passif
+        report = self._ligne(
+            bilan["passif_reglementaire"],
+            "Solde 119 non justifie - a rapprocher",
+        )
+        assert report["montant"] == Decimal("-30000.00")
+        assert bilan["controles"]["solde_119_a_justifier"] == Decimal("-30000.00")
+        assert bilan["actif_net"] == bilan["total_general_passif"]
+        assert bilan["controles"]["amortissements_au_passif"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1051,6 +1198,7 @@ class TestRecetteDemo2026:
         assert brut_23 - bilan["total_deductions"] == Decimal("63000.00")
         assert bilan["actif_net"] == Decimal("441580.00")
         assert bilan["total_passif_avec_resultat"] == Decimal("441580.00")
+        assert bilan["total_capitaux_propres"] == Decimal("305740.00")
         assert bilan["equilibre"] is True
         comptes_passif = {
             c["compte"] for poste in bilan["passif"] for c in poste["comptes"]

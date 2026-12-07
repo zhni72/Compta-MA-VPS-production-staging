@@ -428,6 +428,8 @@ def tableau_de_bord(
         echeance_tva=prochaine_tva["echeance"],
         echeance_tva_periode=prochaine_tva["periode"],
         echeance_tva_en_retard=prochaine_tva["en_retard"],
+        echeance_tva_statut=prochaine_tva["statut"],
+        echeance_tva_libelle_statut=prochaine_tva["libelle_statut"],
         tresorerie=solde("514") + solde("516") + solde("511"),
         creances_clients=solde("342"),
         dettes_fournisseurs=-solde("441"),
@@ -2178,7 +2180,8 @@ def telecharger_etat_pdf(
         return redirection
     exercice = year or date.today().year
     generateurs = {
-        "bilan": documents_pdf.pdf_bilan,
+        "bilan": documents_pdf.pdf_bilan_synthese,
+        "bilan-detaille": documents_pdf.pdf_bilan_detaille,
         "cpc": documents_pdf.pdf_cpc,
         "esg": documents_pdf.pdf_esg,
         "etic": documents_pdf.pdf_etic,
@@ -4248,4 +4251,3 @@ def liasse_efi_csv_web(
             )
         },
     )
-

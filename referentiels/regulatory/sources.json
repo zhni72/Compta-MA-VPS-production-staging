@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "id": "SGG",
+      "kind": "index",
+      "url": "https://www.sgg.gov.ma/Bulletinofficiel.aspx",
+      "title": "Bulletin officiel"
+    },
+    {
+      "id": "CNC",
+      "kind": "index",
+      "url": "https://www.finances.gov.ma/fr/Nos-metiers/Pages/cnc-normes.aspx",
+      "title": "Normes CNC"
+    },
+    {
+      "id": "DGI-NC",
+      "kind": "index",
+      "url": "https://www.tax.gov.ma/wps/portal/DGI/Documentation-fiscale/Notes-circulaires/%21ut/p/z0/tVTbUtswEP2Vfcmjx3LtxMmjmwGSkEvboQX8wijy4i5VLKOLG_j6SoZhoEwzmenwtKvV6pyzl1Fcxldx2fCOam5JNVz683U5uhlNimmSnrPlGcsyVnwfrleT8XI-T5N4EZevEzYXqwkrktNsejEt0vEsDQh0d39fFnEpVGNxb-OrqqboVg9YsF1wuBAOSQ6Y9p5yWpCBl5hFiQZ1RwINGNq1IaaciV5fPKVVKCTX-HgTDi1_wMfDAjcs-yCBvYEGf_fKjIV3rRpnSc6Kkx_pl_UyZ7PFp-OUVEq4HTa2nxDckhFcoheoNXqewySjz8PjSBrfXvDXDSerMVTdtkpbA5Wv2lJHFt8xnX-b-tVIZqcnq3V6tsiPY-qUiXyrlDVRq5XAyukwzNpRhSbqy3P7v7nerOHXec7-q3VCVQg1Nqi5BM8KT3oOk27y_CNIB0xSpxFowFquLfWeDUMAIgLL9wjGaZAcOo_jPX6nnEWPaMLMnlNBY0079MAh89-vgIMkr1yTD3pRP3nbA3QEaiufvwHT6wsVato6vpVhQAZFXxBR2D1LQiIkSR63v8rtUHa7y-jFXv8BKTXtOQ%21%21/",
+      "title": "Notes circulaires DGI",
+      "previous_url": "https://www.tax.gov.ma/wps/portal/DGI/Documentation-fiscale/Notes-circulaires/"
+    },
+    {
+      "id": "DGI-CGI2026",
+      "kind": "document",
+      "url": "https://www.finances.gov.ma/Publication/dgi/2025/CGI-2026-FR.pdf",
+      "title": "CGI 2026"
+    },
+    {
+      "id": "CNSS",
+      "kind": "index",
+      "url": "https://www.cnss.ma/",
+      "title": "Portail CNSS (decouverte a qualifier)"
+    },
+    {
+      "id": "SGG-AR",
+      "kind": "index",
+      "url": "https://www.sgg.gov.ma/arabe/BulletinOfficiel.aspx?wpmobileexternal=true",
+      "title": "Bulletin officiel arabe - index complementaire",
+      "link_terms": [
+        "/BO/"
+      ]
+    },
+    {
+      "id": "SGG-FR-ACCUEIL",
+      "kind": "index",
+      "url": "https://www.sgg.gov.ma/accueil.aspx",
+      "title": "Accueil SGG - couverture complementaire",
+      "link_terms": [
+        "/BO/"
+      ]
+    },
+    {
+      "id": "MEF-PUBLICATIONS",
+      "kind": "index",
+      "url": "https://www.finances.gov.ma/fr/Pages/publications.aspx",
+      "title": "Catalogue officiel MEF - fiscalite",
+      "link_terms": [
+        "circulaire",
+        "cgi",
+        "fiscal",
+        "impots",
+        "imp%C3%B4ts",
+        "lf202",
+        "loi-finances",
+        "loidefinances"
+      ]
+    }
+  ],
+  "seeds": [
+    {
+      "path": "01_Comptabilite/cgnc.pdf",
+      "source": "MEF",
+      "title": "CGNC",
+      "sha256": "2b611e853de8de3b810e453e32dbe49582ec3960b760bc9dc8932d6e426c440d"
+    },
+    {
+      "path": "02_Fiscalite/cgi-2025-fr.pdf",
+      "source": "DGI",
+      "title": "CGI 2025",
+      "sha256": "f510cca73c15fea490d6d515854f89766555ed756831ef260f2dae8eb9f2fe75"
+    },
+    {
+      "path": "02_Fiscalite/cgi-2026-maroc.pdf",
+      "source": "DGI",
+      "title": "CGI 2026",
+      "sha256": "fe03c94471aefd23a9be9de11da5bff0593b45a72c2f90939eeaae7298b413e1"
+    },
+    {
+      "path": "02_Fiscalite/Note-Circulaire-n°-736-relative-aux-mesures-fiscales-de-la-LF-2025-1.pdf",
+      "source": "DGI",
+      "title": "Note circulaire 736",
+      "sha256": "19636fad1c278910e53ad19c2e9ab78ddf7d06d363ba48d615c8eb3d8e0f5d61"
+    },
+    {
+      "path": "03_CNSS/fiche_synthetique_cnss.pdf",
+      "source": "CNSS",
+      "title": "Fiche historique CNSS (date non confirmee)",
+      "sha256": "cc0b7fd971619483c2b27fe1eff77d9dece7816a67b3777240778ae8284276e8"
+    }
+  ]
+}

@@ -55,25 +55,30 @@ POSTES_ACTIF_IMMOBILISE: tuple[tuple[str, str], ...] = (
     ("21", "Immobilisations en non-valeurs"),
     ("22", "Immobilisations incorporelles"),
     ("23", "Immobilisations corporelles"),
-    ("24", "Immobilisations financieres"),
+    ("24", "Creances immobilisees"),
+    ("25", "Titres immobilises"),
+    ("27", "Ecarts de conversion - actif immobilise"),
 )
 POSTES_STOCKS_ET_CREANCES: tuple[tuple[str, str], ...] = (
     ("31", "Stocks de marchandises"),
-    ("32", "Stocks de matieres et fournitures"),
-    ("33", "Stocks de produits"),
+    ("37", "Ecarts de conversion - actif circulant"),
     ("345", "Etat - TVA recuperable (creance sur l'Etat)"),
     ("34", "Creances de l'actif circulant"),
     ("35", "Titres et valeurs de placement"),
+    ("44", "Soldes debiteurs de tiers a reclasser"),
 )
 POSTES_TRESORERIE_ACTIF: tuple[tuple[str, str], ...] = (
-    ("51", "Tresorerie (banques, caisses, placements a court terme)"),
+    ("51", "Tresorerie-actif (banques, caisses, valeurs a encaisser)"),
 )
 # Postes venant en DEDUCTION de l'actif (presentation CGNC).
 POSTES_DEDUCTIONS_ACTIF: tuple[tuple[str, str], ...] = (
     ("28", "Amortissements des immobilisations"),
     ("29", "Provisions pour depreciation des immobilisations"),
-    ("39", "Provisions pour depreciation des stocks"),
-    ("49", "Provisions pour depreciation des creances"),
+    ("391", "Provisions pour depreciation des stocks"),
+    ("394", "Provisions pour depreciation des creances"),
+    ("395", "Provisions pour depreciation des titres et valeurs de placement"),
+    ("39", "Autres provisions pour depreciation de l’actif circulant"),
+    ("49", "Comptes de deduction historiques hors PCGE standard - a justifier"),
     ("59", "Provisions pour depreciation de la tresorerie"),
 )
 POSTES_PASSIF: tuple[tuple[str, str], ...] = (
@@ -83,13 +88,35 @@ POSTES_PASSIF: tuple[tuple[str, str], ...] = (
     ("15", "Provisions durables pour risques et charges"),
     ("16", "Comptes de liaison"),
     ("44", "Dettes du passif circulant (fournisseurs, sociales, fiscales)"),
-    ("45", "Autres dettes du passif circulant"),
+    ("45", "Autres provisions pour risques et charges"),
+    ("47", "Ecarts de conversion - passif circulant"),
+    ("34", "Soldes crediteurs de tiers a reclasser"),
     ("51", "Tresorerie - soldes crediteurs (decouverts bancaires)"),
     ("55", "Tresorerie (credits de tresorerie et decouverts)"),
 )
 
 
 RACINES_DEDUCTIONS_ACTIF = ("28", "29", "39", "49", "59")
+
+# ---------------------------------------------------------------------------
+# Conventions de PRESENTATION (CGNC) : aucun signe brut affiche, aucune valeur
+# absolue globale.
+# ---------------------------------------------------------------------------
+# Un solde comptable est « debiteur positif » (debit - credit). La presentation
+# d'un etat de synthese depend de la NATURE du poste et non de son signe :
+#   * actif  : montant affiche = solde    (un actif crediteur s'affiche negatif) ;
+#   * passif : montant affiche = -solde   (un capital social est positif, un
+#     report deficitaire reste negatif et diminue donc reellement les capitaux
+#     propres : la compensation CGNC est interdite, `abs()` n'est jamais applique
+#     au total d'un cote du bilan).
+SENS_DEBIT = "debit"
+SENS_CREDIT = "credit"
+
+# Comptes de capitaux propres, subventions, dettes de financement, provisions
+# durables, comptes de liaison et ecarts de conversion (11 a 17) : **toujours au
+# passif**, meme lorsque le solde est debiteur (report a nouveau deficitaire 119x).
+# Un resultat deficitulaire n'est pas un emploi : il ne peut pas figurer a l'actif.
+PREFIXES_PASSIF_STABLE = ("11", "13", "14", "15", "16", "17")
 
 
 # ---------------------------------------------------------------------------
@@ -114,15 +141,56 @@ def _est_deduction(numero: str) -> bool:
     return numero[:2] in RACINES_DEDUCTIONS_ACTIF
 
 
-def _postes(lignes: list[dict], mapping: tuple[tuple[str, str], ...]) -> list[dict]:
+def montant_presente(solde: Decimal, sens: str) -> Decimal:
+    """Montant d'etat de synthese selon la **nature** du poste (aucune valeur absolue).
+
+    ``sens`` vaut `SENS_DEBIT` pour un poste d'actif (solde debiteur positif) et
+    `SENS_CREDIT` pour un poste de passif (solde crediteur positif).
+    """
+    return money(solde if sens == SENS_DEBIT else -solde)
+
+
+def _postes(
+    lignes: list[dict],
+    mapping: tuple[tuple[str, str], ...],
+    *,
+    sens: str = SENS_DEBIT,
+) -> list[dict]:
     """Agrege des lignes d'etats par poste (racine de compte).
 
     Garantit qu'**aucun montant n'est perdu** : les comptes qui ne correspondent a
     aucun poste du modele sont regroupes dans un poste « Autres comptes », ce qui
     permet de reconcilier le PDF avec l'ecran au centime.
+
+    Chaque poste (et chaque compte) porte :
+    - ``solde`` : le solde comptable brut (debit - credit), conserve pour les
+      controles et la reconciliation ;
+    - ``montant`` : le montant **presente** selon la nature du poste
+      (`sens`), qui est la seule valeur destinee a l'affichage et aux PDF ;
+    - ``sens`` : `debit` (actif) ou `credit` (passif).
     """
     postes: list[dict] = []
     utilises: set[str] = set()
+
+    def _poste(racine: str, libelle: str, comptes: list[dict]) -> dict:
+        solde = money(sum((l["solde"] for l in comptes), Decimal("0")))
+        return {
+            "racine": racine,
+            "libelle": libelle,
+            "sens": sens,
+            "solde": solde,
+            "montant": montant_presente(solde, sens),
+            "comptes": [
+                {
+                    "compte": l["account_number"],
+                    "libelle": l["label"],
+                    "solde": l["solde"],
+                    "montant": montant_presente(l["solde"], sens),
+                }
+                for l in comptes
+            ],
+        }
+
     for racine, libelle in mapping:
         comptes = [
             l
@@ -133,38 +201,10 @@ def _postes(lignes: list[dict], mapping: tuple[tuple[str, str], ...]) -> list[di
         if not comptes:
             continue
         utilises.update(l["account_number"] for l in comptes)
-        postes.append(
-            {
-                "racine": racine,
-                "libelle": libelle,
-                "solde": money(sum((l["solde"] for l in comptes), Decimal("0"))),
-                "comptes": [
-                    {
-                        "compte": l["account_number"],
-                        "libelle": l["label"],
-                        "solde": l["solde"],
-                    }
-                    for l in comptes
-                ],
-            }
-        )
+        postes.append(_poste(racine, libelle, comptes))
     autres = [l for l in lignes if l["account_number"] not in utilises]
     if autres:
-        postes.append(
-            {
-                "racine": "",
-                "libelle": "Autres comptes",
-                "solde": money(sum((l["solde"] for l in autres), Decimal("0"))),
-                "comptes": [
-                    {
-                        "compte": l["account_number"],
-                        "libelle": l["label"],
-                        "solde": l["solde"],
-                    }
-                    for l in autres
-                ],
-            }
-        )
+        postes.append(_poste("", "Autres comptes", autres))
     return postes
 
 
@@ -458,54 +498,285 @@ def capacite_autofinancement(
 # ---------------------------------------------------------------------------
 # 1. Bilan — presentation CGNC en brut / amortissements / net
 # ---------------------------------------------------------------------------
+# Postes reglementaires du passif (modele normal CGNC) : (racines, libelle).
+POSTES_CAPITAUX_PROPRES = (
+    (("1111", "1112", "1117"), "Capital social ou personnel"),
+    (("1119",), "Moins : actionnaires, capital souscrit non appele"),
+    (("112",), "Primes d'emission, de fusion et d'apport"),
+    (("113",), "Ecarts de reevaluation"),
+    (("114",), "Reserve legale"),
+    (("115",), "Autres reserves"),
+    (("116",), "Report a nouveau"),
+    (("118",), "Resultats nets en instance d'affectation"),
+)
+# Les soldes contraires des tiers sont ventiles par nature, sans compensation
+# entre comptes individuels. Les comptes collectifs non auxiliairises ne
+# permettent pas de prouver la non-compensation entre tiers.
+POSTES_PASSIF_CIRCULANT = (
+    (("441", "341"), "Fournisseurs et comptes rattaches"),
+    (("442", "342"), "Clients crediteurs et avances recues"),
+    (("443", "343"), "Personnel"),
+    (("444",), "Organismes sociaux"),
+    (("445", "345"), "Etat"),
+    (("446", "346"), "Comptes d'associes"),
+    (("448", "348"), "Autres creanciers"),
+    (("449", "349"), "Comptes de regularisation - passif"),
+    (("45",), "Autres provisions pour risques et charges"),
+    (("47",), "Ecarts de conversion - passif circulant"),
+)
+
+
+def _somme(lignes: list[dict], racines: str | tuple[str, ...], sens: str) -> Decimal:
+    """Somme **presentee** des lignes dont le compte commence par `racines`."""
+    total = Decimal("0")
+    for ligne in lignes:
+        if ligne["account_number"].startswith(racines):
+            total += montant_presente(ligne["solde"], sens)
+    return money(total)
+
+
+def _classer_bilan(lignes: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Classement par nature; bascule de sens seulement pour tiers et banques."""
+    actif, deductions, passif = [], [], []
+    for ligne in lignes:
+        classe = ligne["account_class"]
+        if classe not in (1, 2, 3, 4, 5):
+            continue
+        numero, solde = ligne["account_number"], ligne["solde"]
+        if _est_deduction(numero):
+            deductions.append(ligne)
+        elif numero.startswith(("34", "44")):
+            (actif if solde > 0 or (solde == 0 and numero.startswith("34")) else passif).append(ligne)
+        elif numero.startswith(("514", "554")):
+            (actif if solde > 0 or (solde == 0 and numero.startswith("514")) else passif).append(ligne)
+        elif classe in (1, 4) or numero.startswith("55"):
+            passif.append(ligne)
+        else:
+            actif.append(ligne)
+    return actif, deductions, passif
+
+
+def _amortissements_de(deductions: list[dict], racine: str) -> Decimal:
+    return _somme(deductions, ("28" + racine[1:2], "29" + racine[1:2]), SENS_CREDIT)
+
+
+def _structure_actif(actif: list[dict], deductions: list[dict]) -> tuple[list[dict], dict]:
+    """Rubriques fixes, rapprochement exhaustif des comptes et provisions."""
+    lignes: list[dict] = []
+    utilises, deductions_utilisees = set(), set()
+    def ajouter(niveau, identifiant, libelle, brut=None, amort=None):
+        lignes.append({"niveau": niveau, "id": identifiant, "libelle": libelle,
+                       "brut": brut, "amortissements": amort,
+                       "net": None if brut is None else money(brut - (amort or Decimal(0)))})
+    def poste(identifiant, libelle, racines, amort_racines=()):
+        b = _somme(actif, racines, SENS_DEBIT)
+        a = _somme(deductions, amort_racines, SENS_CREDIT)
+        utilises.update(l["account_number"] for l in actif if l["account_number"].startswith(racines))
+        deductions_utilisees.update(l["account_number"] for l in deductions if l["account_number"].startswith(amort_racines))
+        ajouter(1, identifiant, libelle, b, a)
+        return b, a
+    def masse(identifiant, titre, total, postes):
+        ajouter(0, identifiant, titre)
+        valeurs = [poste(*p) for p in postes]
+        b = money(sum((v[0] for v in valeurs), Decimal(0)))
+        a = money(sum((v[1] for v in valeurs), Decimal(0)))
+        ajouter(2, identifiant + "_total", total, b, a)
+        return b, a
+    immo = masse("immo", "ACTIF IMMOBILISE", "TOTAL ACTIF IMMOBILISE (I)", (
+        ("non_valeurs", "Immobilisations en non-valeurs", ("21",), ("281",)),
+        ("incorporelles", "Immobilisations incorporelles", ("22",), ("282", "292")),
+        ("corporelles", "Immobilisations corporelles", ("23",), ("283", "293")),
+        ("financieres", "Immobilisations financieres", ("24", "25"), ("294", "295")),
+        ("conversion_immo", "Ecarts de conversion - actif immobilise", ("27",), ()),
+    ))
+    circ = masse("circ", "ACTIF CIRCULANT (hors tresorerie)", "TOTAL ACTIF CIRCULANT (II)", (
+        ("stocks", "Stocks", ("31",), ("391",)),
+        ("fournisseurs_deb", "Fournisseurs debiteurs, avances et acomptes", ("341", "441"), ("3941",)),
+        ("clients", "Clients et comptes rattaches", ("342", "442"), ("3942",)),
+        ("personnel", "Personnel", ("343", "443"), ("3943",)),
+        ("etat", "Etat", ("345", "445"), ()),
+        ("associes", "Comptes d'associes", ("346", "446"), ("3946",)),
+        ("autres_deb", "Autres debiteurs", ("348", "448", "444"), ("3948",)),
+        ("regularisation", "Comptes de regularisation - actif", ("349", "449"), ()),
+        ("tvp", "Titres et valeurs de placement", ("35",), ("395",)),
+        ("conversion_circ", "Ecarts de conversion - actif circulant", ("37",), ()),
+    ))
+    treso = masse("treso", "TRESORERIE-ACTIF", "TOTAL TRESORERIE-ACTIF (III)", (
+        ("valeurs", "Cheques et valeurs a encaisser", ("511",), ()),
+        ("banques", "Banques, T.G. et C.C.P.", ("514", "554"), ()),
+        ("caisses", "Caisses, regies d'avances et accreditifs", ("516",), ()),
+        ("provisions_treso", "Provisions de tresorerie - a ventiler (59)", (), ("59",)),
+    ))
+    total_brut = _somme(actif, "", SENS_DEBIT)
+    total_amort = _somme(deductions, "", SENS_CREDIT)
+    non_ventiles = sorted({l["account_number"] for l in actif if l["solde"] and l["account_number"] not in utilises} |
+                          {l["account_number"] for l in deductions if l["solde"] and l["account_number"] not in deductions_utilisees})
+    reste_b = money(total_brut - sum((v[0] for v in (immo, circ, treso)), Decimal(0)))
+    reste_a = money(total_amort - sum((v[1] for v in (immo, circ, treso)), Decimal(0)))
+    # Ligne de rapprochement fixe, hors modele officiel; empeche de cacher un compte.
+    ajouter(1, "non_ventiles_actif", "Comptes non ventiles - a justifier (hors modele)", reste_b, reste_a)
+    ajouter(2, "actif_total", "TOTAL GENERAL ACTIF (I + II + III)", total_brut, total_amort)
+    return lignes, {"total_actif_brut": total_brut, "total_amortissements": total_amort,
+                    "total_actif_net": money(total_brut - total_amort), "non_ventiles_actif": non_ventiles}
+
+
+def _structure_passif(passif: list[dict], resultat: Decimal, *, report_119: Decimal | None = None) -> tuple[list[dict], dict]:
+    lignes = []
+    utilises = set()
+    def ajouter(niveau, identifiant, libelle, montant=None):
+        lignes.append({"niveau": niveau, "id": identifiant, "libelle": libelle, "montant": montant})
+    def poste(identifiant, libelle, racines):
+        montant = _somme(passif, racines, SENS_CREDIT)
+        utilises.update(l["account_number"] for l in passif if l["account_number"].startswith(racines))
+        ajouter(1, identifiant, libelle, montant)
+        return montant
+    ajouter(0, "financement", "FINANCEMENT PERMANENT")
+    for racines, libelle in POSTES_CAPITAUX_PROPRES:
+        poste("cp_" + racines[0], libelle, racines)
+    solde_119 = _somme(passif, "119", SENS_CREDIT)
+    comptes_119 = [l["account_number"] for l in passif if l["account_number"].startswith("119") and l["solde"]]
+    utilises.update(l["account_number"] for l in passif if l["account_number"].startswith("119"))
+    report = report_119 if report_119 is not None else money(0)
+    ajouter(1, "report_119", "Resultat anterieur reporte au 119 (avant affectation)", report)
+    ajouter(1, "solde_119", "Solde 119 non justifie - a rapprocher", money(solde_119 - report))
+    ajouter(1, "resultat", "RESULTAT NET DE L'EXERCICE (CPC)", resultat)
+    total_cp = money(_somme(passif, "11", SENS_CREDIT) + resultat)
+    autres_cp = [l for l in passif if l["account_number"].startswith("11") and l["account_number"] not in utilises]
+    ajouter(1, "cp_non_ventile", "Autres comptes 11 non ventiles - a justifier", _somme(autres_cp, "", SENS_CREDIT))
+    ajouter(2, "cp_total", "TOTAL CAPITAUX PROPRES", total_cp)
+    financement = [poste("fin_" + r[0], label, r) for r, label in (
+        (("131",), "Subventions d'investissement"), (("135",), "Provisions reglementees"),
+        (("141",), "Emprunts obligataires"), (("148",), "Autres dettes de financement"),
+        (("151",), "Provisions pour risques"), (("155",), "Provisions pour charges"),
+        (("16",), "Comptes de liaison - a justifier selon le dossier"), (("17",), "Ecarts de conversion - passif"),
+    )]
+    total_fin = money(total_cp + sum(financement, Decimal(0)))
+    ajouter(2, "fin_total", "TOTAL FINANCEMENT PERMANENT (I)", total_fin)
+    ajouter(0, "passif_circ", "PASSIF CIRCULANT (hors tresorerie)")
+    total_circ = money(sum((poste("circ_" + r[0], label, r) for r, label in POSTES_PASSIF_CIRCULANT), Decimal(0)))
+    ajouter(2, "passif_circ_total", "TOTAL PASSIF CIRCULANT (II)", total_circ)
+    ajouter(0, "passif_treso", "TRESORERIE-PASSIF")
+    total_treso = money(sum((poste("treso_" + r[0], label, r) for r, label in (
+        (("552",), "Credits d'escompte"), (("553",), "Credits de tresorerie"), (("514", "554"), "Banques (soldes crediteurs)"),
+    )), Decimal(0)))
+    ajouter(2, "passif_treso_total", "TOTAL TRESORERIE-PASSIF (III)", total_treso)
+    autres = [l for l in passif if l["account_number"] not in utilises and not l["account_number"].startswith("11")]
+    reste = _somme(autres, "", SENS_CREDIT)
+    ajouter(1, "non_ventiles_passif", "Comptes non ventiles - a justifier (hors modele)", reste)
+    total_general = money(total_fin + total_circ + total_treso + reste)
+    ajouter(2, "passif_total", "TOTAL GENERAL PASSIF", total_general)
+    return lignes, {"total_capitaux_propres": total_cp, "total_financement_permanent": total_fin,
+                    "total_passif_circulant": total_circ, "total_tresorerie_passif": total_treso,
+                    "total_passif": money(total_general - resultat), "total_general_passif": total_general,
+                    "non_ventiles_passif": sorted(l["account_number"] for l in autres + autres_cp if l["solde"]),
+                    "solde_119_a_justifier": money(solde_119 - report),
+                    "comptes_119_a_justifier": comptes_119 if report_119 is None else []}
+
+
+def _report_119_justifie(db: Session, company_id: int, date_from: date, date_to: date, passif: list[dict]) -> Decimal | None:
+    """Seul un AN valide permet d'identifier le report; ne devine pas sa nature."""
+    from app.models import ENTRY_STATUS_VALIDATED
+    from app.services.closing import a_nouveaux_existent
+    if not any(l["account_number"].startswith("119") and l["solde"] for l in passif):
+        return money(0)
+    ouverture = a_nouveaux_existent(db, company_id, date_from.year)
+    if ouverture is None or ouverture.status != ENTRY_STATUS_VALIDATED or not date_from <= ouverture.entry_date <= date_to:
+        return None
+    init = {}
+    for l in ouverture.lines:
+        if l.account_number.startswith("119"):
+            init[l.account_number] = init.get(l.account_number, Decimal(0)) + money(l.credit - l.debit)
+    soldes = {l["account_number"]: -l["solde"] for l in passif if l["account_number"].startswith("119") and l["solde"]}
+    # Solde repris non augmente et de meme signe. Tout autre cas reste a justifier.
+    if any(n not in init or not (min(Decimal(0), init[n]) <= v <= max(Decimal(0), init[n])) for n,v in soldes.items()):
+        return None
+    return money(sum(soldes.values(), Decimal(0)))
+
+
+def _structure_bilan(
+    actif: list[dict], deductions: list[dict], passif: list[dict], resultat: Decimal,
+    *, report_119: Decimal | None = None,
+) -> dict:
+    """Structure reglementaire complete (actif + passif) d'un exercice."""
+    lignes_actif, totaux_actif = _structure_actif(actif, deductions)
+    lignes_passif, totaux_passif = _structure_passif(passif, resultat, report_119=report_119)
+    return {
+        "actif": lignes_actif,
+        "passif": lignes_passif,
+        **totaux_actif,
+        **totaux_passif,
+    }
+
+
 def bilan_normal(
-    db: Session, company_id: int, date_from: date, date_to: date
+    db: Session,
+    company_id: int,
+    date_from: date,
+    date_to: date,
+    *,
+    comparatif: bool = True,
 ) -> dict:
     """Bilan CGNC presente en **brut / amortissements et provisions / net**.
 
-    Le classement des comptes reprend **exactement la regle de `reporting.balance_sheet`**
-    (classes 2/3/5 au debit -> actif ; classes 1/4 au credit -> passif), afin que le
-    PDF se reconcilie **au centime** avec l'ecran. La presentation CGNC ajoute la
-    colonne des amortissements et provisions, deduite de l'actif :
+    Le classement des comptes suit leur **nature** (`_classer_bilan`) : actif,
+    amortissements et provisions en deduction, passif. Les montants affiches sont
+    les montants **presentes** (`montant`) et non les soldes bruts signes : un
+    capital social de 150 000 DH s'affiche +150 000, un report deficitaire
+    s'affiche negatif en diminution des capitaux propres (CGNC, non compensation).
 
-        actif net = total actif (ecran) - amortissements et provisions
+    Deux presentations sont produites a partir de la **meme** source de donnees
+    (`reporting.movements`) :
 
-    ce qui reste equilibre avec `total passif (hors amortissements) + resultat`.
+    * ``actif`` / ``deductions`` / ``passif`` : etat interne detaille (postes et
+      comptes), utilise pour la reconciliation au centime ;
+    * ``actif_reglementaire`` / ``passif_reglementaire`` : tableau du **modele
+      normal CGNC** (rubriques, brut / amortissements / net, exercice N et N-1).
+
+    Le comparatif N-1 n'est calcule que si l'exercice precedent porte des
+    mouvements : aucune donnee n'est inventee (`comparatif["disponible"]`).
     """
     lignes = movements(db, company_id, date_from, date_to)
     ecran = balance_sheet(db, company_id, date_from, date_to)
     cpc = income_statement(db, company_id, date_from, date_to)
 
-    actif_brut: list[dict] = []
-    deductions: list[dict] = []
-    passif: list[dict] = []
-    for ligne in lignes:
-        if ligne["account_class"] not in (1, 2, 3, 4, 5):
-            continue
-        solde = ligne["solde"]
-        if ligne["account_class"] in (2, 3, 5):
-            cote_actif = solde >= 0
-        else:
-            cote_actif = solde > 0
-        if cote_actif:
-            (deductions if _est_deduction(ligne["account_number"]) else actif_brut).append(ligne)
-        elif _est_deduction(ligne["account_number"]):
-            deductions.append(ligne)
-        else:
-            passif.append(ligne)
+    actif_brut, deductions, passif = _classer_bilan(lignes)
 
     postes_actif = _postes(
         actif_brut,
         POSTES_ACTIF_IMMOBILISE + POSTES_STOCKS_ET_CREANCES + POSTES_TRESORERIE_ACTIF,
+        sens=SENS_DEBIT,
     )
-    postes_deductions = _postes(deductions, POSTES_DEDUCTIONS_ACTIF)
-    postes_passif = _postes(passif, POSTES_PASSIF)
+    postes_deductions = _postes(deductions, POSTES_DEDUCTIONS_ACTIF, sens=SENS_CREDIT)
+    postes_passif = _postes(passif, POSTES_PASSIF, sens=SENS_CREDIT)
 
-    total_actif_brut = _total(actif_brut)
-    total_deductions = money(abs(_total(deductions)))
-    total_passif = money(abs(_total(passif)))
+    total_actif_brut = _somme(actif_brut, "", SENS_DEBIT)
+    total_deductions = _somme(deductions, "", SENS_CREDIT)
+    total_passif = _somme(passif, "", SENS_CREDIT)
     resultat = cpc["resultat"]
     actif_net = money(total_actif_brut - total_deductions)
+
+    structure = _structure_bilan(actif_brut, deductions, passif, resultat,
+        report_119=_report_119_justifie(db, company_id, date_from, date_to, passif))
+    comparatif = _comparatif_bilan(db, company_id, date_from, date_to) if comparatif else {
+        "disponible": False, "exercice": None, "structure": None, "mention": "Comparatif non demande."}
+    if comparatif["disponible"] and comparatif["structure"] is not None:
+        precedente = comparatif["structure"]
+        for cote, champ, champ_precedent in (("actif", "net", "net_precedent"), ("passif", "montant", "montant_precedent")):
+            index = {ligne["id"]: ligne[champ] for ligne in precedente[cote]}
+            for courant in structure[cote]:
+                courant[champ_precedent] = index.get(courant["id"])
+    else:
+        for courant in structure["actif"]:
+            courant["net_precedent"] = None
+        for courant in structure["passif"]:
+            courant["montant_precedent"] = None
+
+    # Le CPC est le solde des classes 6/7. Le rapprochement des 119 avec les
+    # a-nouveaux constitue un controle de provenance, non une preuve de doublon.
+    resultat_en_119 = _somme(passif, "119", SENS_CREDIT)
+    # Un montant egal ne prouve pas un double comptage. Les soldes 119 non
+    # justifies par les AN doivent rester signales, jamais elimines du bilan.
+    double_comptage = bool(structure["comptes_119_a_justifier"])
 
     return {
         "company_id": company_id,
@@ -521,12 +792,87 @@ def bilan_normal(
         "resultat_exercice": resultat,
         "total_passif_avec_resultat": money(total_passif + resultat),
         "equilibre": actif_net == money(total_passif + resultat),
+        # Presentation reglementaire (modele normal CGNC) :
+        "actif_reglementaire": structure["actif"],
+        "passif_reglementaire": structure["passif"],
+        "total_actif_net_reglementaire": structure["total_actif_net"],
+        "total_general_passif": structure["total_general_passif"],
+        "total_capitaux_propres": structure["total_capitaux_propres"],
+        "comparatif": {
+            "disponible": comparatif["disponible"],
+            "exercice": comparatif["exercice"],
+            "mention": comparatif["mention"],
+        },
+        "controles": {
+            "amortissements_au_passif": sorted(
+                ligne["account_number"]
+                for ligne in passif
+                if _est_deduction(ligne["account_number"])
+            ),
+            "resultat_comptabilise_en_119": resultat_en_119,
+            "double_comptage_resultat": double_comptage,
+            "actif_net_egal_passif": actif_net
+            == money(total_passif + resultat)
+            == structure["total_actif_net"] == structure["total_general_passif"],
+            "non_ventiles_actif": structure["non_ventiles_actif"],
+            "non_ventiles_passif": structure["non_ventiles_passif"],
+            "solde_119_a_justifier": structure["solde_119_a_justifier"],
+            "comptes_119_a_justifier": structure["comptes_119_a_justifier"],
+        },
         # Reconciliation avec l'ecran (criteres de recette du CDC) :
         "ecran_total_actif": ecran["total_actif"],
         "ecran_total_passif_avec_resultat": ecran["total_passif_avec_resultat"],
         "ecart_ecran_actif": money(actif_net - ecran["total_actif"]),
         "coherent_avec_ecran": money(actif_net - ecran["total_actif"])
         == money(-total_deductions),
+    }
+
+
+def _periode_precedente(date_from: date, date_to: date) -> tuple[date, date] | None:
+    """Meme periode sur l'exercice precedent (None si le calendrier l'interdit)."""
+    try:
+        return (
+            date_from.replace(year=date_from.year - 1),
+            date_to.replace(year=date_to.year - 1),
+        )
+    except ValueError:  # 29 fevrier d'une annee bissextile
+        return None
+
+
+def _comparatif_bilan(
+    db: Session, company_id: int, date_from: date, date_to: date
+) -> dict:
+    """Structure reglementaire N-1, **uniquement** si elle existe reellement."""
+    periode = _periode_precedente(date_from, date_to)
+    if periode is None:
+        return {
+            "disponible": False,
+            "exercice": None,
+            "structure": None,
+            "mention": "Comparatif N-1 non calculable sur cette periode (calendrier).",
+        }
+    lignes = movements(db, company_id, *periode)
+    if not lignes:
+        return {
+            "disponible": False,
+            "exercice": periode[0].year,
+            "structure": None,
+            "mention": (
+                f"Exercice {periode[0].year} : aucun mouvement comptable — "
+                "comparatif N-1 non disponible (aucune donnee inventee)."
+            ),
+        }
+    actif, deductions, passif = _classer_bilan(lignes)
+    resultat = income_statement(db, company_id, *periode)["resultat"]
+    return {
+        "disponible": True,
+        "exercice": periode[0].year,
+        "structure": _structure_bilan(actif, deductions, passif, resultat,
+            report_119=_report_119_justifie(db, company_id, *periode, passif)),
+        "mention": (
+            f"Comparatif exercice {periode[0].year} repris des mouvements "
+            "comptables de la periode correspondante."
+        ),
     }
 
 
@@ -1199,4 +1545,3 @@ def notes_etic(
         "indisponibles": complementaires["indisponibles"],
         "disponibles": complementaires["disponibles"],
     }
-

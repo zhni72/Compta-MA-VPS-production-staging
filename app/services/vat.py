@@ -192,6 +192,43 @@ def current_vat_period(
     return debut, fin, f"T{trimestre} {year}", "", str(trimestre)
 
 
+# Statuts d'echeance TVA affiches au tableau de bord. La classification est
+# explicite (et non deduite d'un simple booleen) pour eviter toute ambiguite :
+# une echeance deja passee n'est jamais presentee comme « a venir ».
+STATUT_ECHEANCE_DECLAREE = "declaree"
+STATUT_ECHEANCE_EN_RETARD = "en_retard"
+STATUT_ECHEANCE_AUJOURDHUI = "aujourd_hui"
+STATUT_ECHEANCE_A_VENIR = "a_venir"
+STATUTS_ECHEANCE_TVA: dict[str, str] = {
+    STATUT_ECHEANCE_DECLAREE: "Declaree",
+    STATUT_ECHEANCE_EN_RETARD: "En retard",
+    STATUT_ECHEANCE_AUJOURDHUI: "A deposer aujourd'hui",
+    STATUT_ECHEANCE_A_VENIR: "A venir",
+}
+
+
+def statut_echeance_tva(echeance: date, jour: date, declaree: bool) -> str:
+    """Statut d'une echeance TVA au regard de la date de reference.
+
+    * ``declaree`` : la periode est deja declaree (soumise ou acceptee) ;
+    * ``en_retard`` : l'echeance est passee et la declaration manque ;
+    * ``aujourd_hui`` : l'echeance tombe le jour de reference ;
+    * ``a_venir`` : l'echeance n'est pas atteinte.
+    """
+    if declaree:
+        return STATUT_ECHEANCE_DECLAREE
+    if echeance < jour:
+        return STATUT_ECHEANCE_EN_RETARD
+    if echeance == jour:
+        return STATUT_ECHEANCE_AUJOURDHUI
+    return STATUT_ECHEANCE_A_VENIR
+
+
+def libelle_statut_echeance_tva(statut: str) -> str:
+    """Libelle francais du statut d'echeance (inchange si statut inconnu)."""
+    return STATUTS_ECHEANCE_TVA.get(statut, statut)
+
+
 def prochaine_echeance_tva(
     db: Session, company_id: int, vat_regime: str | None, year: int,
     today: date | None = None, *, mode: str = VAT_MODE_TELEDECLARATION,
@@ -204,6 +241,11 @@ def prochaine_echeance_tva(
     La plus ancienne periode non declaree est retournee en premier (une
     echeance passee signale un retard : `en_retard`). L'echeance suit le mode
     de depot (`teledeclaration` par defaut, voir `vat_deadline`, R01).
+
+    Le dictionnaire porte aussi une **classification explicite** de l'echeance
+    (`statut` = `declaree` / `en_retard` / `aujourd_hui` / `a_venir`, avec son
+    libelle francais) : le tableau de bord n'a plus a deduire l'etat du seul
+    booleen `en_retard`.
     """
     from app.models.declaration import (
         DECLARATION_ACCEPTEE,
@@ -241,6 +283,8 @@ def prochaine_echeance_tva(
         if cle in declarees:
             continue
         echeance = vat_deadline(fin, mode=mode)
+        en_retard = echeance < jour
+        statut = statut_echeance_tva(echeance, jour, declaree=False)
         return {
             "periode": cle,
             "debut": debut,
@@ -248,20 +292,26 @@ def prochaine_echeance_tva(
             "echeance": echeance,
             "mode": mode,
             "declaree": False,
-            "en_retard": echeance < jour,
+            "en_retard": en_retard,
+            "statut": statut,
+            "libelle_statut": libelle_statut_echeance_tva(statut),
         }
     debut, fin, _libelle, _mois, _trimestre = current_vat_period(
         regime, year, today=jour
     )
+    echeance_courante = vat_deadline(fin, mode=mode)
+    statut_courant = statut_echeance_tva(echeance_courante, jour, declaree=True)
     return {
         "periode": f"{year}-{jour.month:02d}" if regime == VAT_REGIME_MENSUEL
         else f"{year}-T{(jour.month - 1) // 3 + 1}",
         "debut": debut,
         "fin": fin,
-        "echeance": vat_deadline(fin, mode=mode),
+        "echeance": echeance_courante,
         "mode": mode,
         "declaree": True,
         "en_retard": False,
+        "statut": statut_courant,
+        "libelle_statut": libelle_statut_echeance_tva(statut_courant),
     }
 
 
