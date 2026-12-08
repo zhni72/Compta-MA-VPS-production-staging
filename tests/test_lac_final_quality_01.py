@@ -192,11 +192,13 @@ def test_etic_note_4_separe_amortissements_cumules_et_dotations(db, ctx):
     assert Decimal(str(note["total"])) != Decimal(str(total_mixte))  # 0 si melange
     assert note["total_libelle"] == "Total amortissements cumules (stock bilan)"
     assert Decimal(
-        str(sous_totaux["Amortissements cumules (28x/29x) — stock au bilan"])
+        str(sous_totaux["Amortissements cumules (28x) — stock au bilan"])
     ) == Decimal("-1000")
     assert Decimal(
-        str(sous_totaux["Dotations de l'exercice (619x) — flux du CPC"])
+        str(sous_totaux["Dotations aux amortissements (6191/6192/6193) — flux du CPC"])
     ) == Decimal("1000")
+    assert sous_totaux["Provisions pour depreciation des immobilisations (29x)"] == 0
+    assert sous_totaux["Autres dotations 619x — hors amortissements"] == 0
     # Le commentaire est rendu en texte simple : aucun markdown ne doit rester.
     assert "**" not in (note["commentaire"] or "")
 
@@ -211,8 +213,8 @@ def test_ecran_etic_affiche_sous_totaux_nommes_et_note_unique(client, db, ctx):
     # Jinja2 echappe les apostrophes (`&#39;`) : on compare le texte restitue.
     texte = unescape(page.text)
     assert "Total amortissements cumules (stock bilan)" in texte
-    assert "Dotations de l'exercice (619x) — flux du CPC" in texte
-    assert "Amortissements des immobilisations et dotations de l'exercice (suite)" in texte
+    assert "Dotations aux amortissements (6191/6192/6193) — flux du CPC" in texte
+    assert "Amortissements, provisions et dotations de l'exercice (suite)" in texte
     # Le tableau de mouvements complete la note 4, il n'en cree pas une seconde.
     assert texte.count("Note 4 —") == 2
     assert "**" not in texte
@@ -274,3 +276,37 @@ def test_qualite_audit_recherche_et_masquage_recursif(db, ctx):
     assert "SYNTHETIQUE-PRIVATE" not in csv and piste.MASQUE in csv and "dummy" not in csv
     assert piste.anonymiser_payload("SYNTHETIQUE-PRIVATE") == piste.MASQUE
     assert json.loads(piste.anonymiser_payload('{"details":[{"montant":100}]}'))["details"][0]["montant"] == 100
+
+
+def test_etic_distinction_provisions_non_nulles(db, ctx, monkeypatch):
+    _dotation(db, ctx)
+    original = etats_synthese.movements
+
+    def mouvements_avec_provisions(*args, **kwargs):
+        lignes = original(*args, **kwargs)
+        if kwargs.get("prefix") is None:
+            lignes = list(lignes) + [
+                {"account_number": "2930", "label": "Provision test", "solde": Decimal("-300"), "account_class": 2, "debit": Decimal("0"), "credit": Decimal("300")},
+                {"account_number": "6195", "label": "Dotation provision test", "solde": Decimal("300"), "account_class": 6, "debit": Decimal("300"), "credit": Decimal("0")},
+            ]
+        return lignes
+
+    monkeypatch.setattr(etats_synthese, "movements", mouvements_avec_provisions)
+    note = _note(etats_synthese.notes_etic(db, ctx["company"].id, date(ANNEE, 1, 1), date(ANNEE, 12, 31)), 4)
+    subtotaux = dict(note["sous_totaux"])
+    assert note["total"] == Decimal("-1000")
+    assert subtotaux["Provisions pour depreciation des immobilisations (29x)"] == Decimal("-300")
+    assert subtotaux["Autres dotations 619x — hors amortissements"] == Decimal("300")
+    assert note["mouvements"]["total"] == Decimal("1000")
+
+
+def test_ouverture_absente_affichage_non_applicable(client, db, ctx):
+    get_or_create_fiscal_year(db, ctx["company"], ANNEE)
+    db.commit()
+    _connecter(client)
+    page = client.get(f"/parametres/a-nouveaux?year={ANNEE}")
+    assert page.status_code == 200
+    import re
+    texte = unescape(page.text)
+    assert re.search(r'class="label">Equilibre</div>\s*<div class="value">Non applicable</div>', texte)
+    assert re.search(r'class="label">Scellee</div>\s*<div class="value">Non applicable</div>', texte)

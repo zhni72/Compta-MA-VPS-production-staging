@@ -32,11 +32,16 @@
     .tva-print-head .periode { font-size: 9.5pt; color: #222; }
     .tva-print-head .demo { font-size: 8.5pt; font-style: italic; color: #8a4b00; }
     .page-head h1 { font-size: 13pt; margin: 0 0 2pt; }
-    /* Deux colonnes conservées à l'impression : la déclaration tient sur une page. */
-    .grid.cols-4 { display: grid !important; grid-template-columns: repeat(4, 1fr); gap: 3mm; }
-    .grid.cols-2 { display: grid !important; grid-template-columns: 1fr 1fr; gap: 3mm; }
-    .grid > * { margin-bottom: 0 !important; }
-    .card { border: 1px solid #7c8b99 !important; box-shadow: none !important; break-inside: avoid; }
+    /* Impression autonome : flux de blocs pleine largeur, pagination naturelle. */
+    .layout, .content { display: block !important; width: 100% !important; min-height: 0 !important; }
+    .grid.cols-4, .grid.cols-2 { display: block !important; width: 100% !important; }
+    .grid.cols-4 .kpi { display: inline-block; width: 48%; vertical-align: top; box-sizing: border-box; margin: 0 1% 2mm 0 !important; }
+    .grid.cols-2 > * { width: 100% !important; min-width: 0 !important; margin: 0 0 3mm !important; }
+    .card > header { display: block !important; break-after: avoid; }
+    table.data th.num, table.data tfoot td.num { white-space: normal !important; overflow-wrap: normal; }
+    table.data thead { display: table-header-group; }
+    table.data tfoot { display: table-row-group; }
+    .card { border: 1px solid #7c8b99 !important; box-shadow: none !important; break-inside: auto; }
     .card > header { background: #eef2f6 !important; color: #0b3c5d !important; font-size: 9pt; }
     .table-wrap, .card > .body { overflow: visible !important; max-height: none !important; }
     table.data { width: 100%; border-collapse: collapse; font-size: 8.5pt; }

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,8 @@ from app.db.session import get_db
 from app.models import BankStatement, Company, Entry, FiscalYear, PeriodLock, User
 from app.services.accounting import AccountingError, get_fiscal_year
 from app.services.audit_trail import (
+    MASQUE,
+    anonymiser_payload,
     export_journal_csv,
     journal_audit,
     sceller_ecritures,
@@ -82,8 +84,8 @@ def get_journal_audit(
             "action": entree.action,
             "entity": entree.entity,
             "entity_id": entree.entity_id,
-            "ip_address": entree.ip_address,
-            "payload": entree.payload_json,
+            "ip_address": MASQUE if entree.ip_address else entree.ip_address,
+            "payload": anonymiser_payload(entree.payload_json),
         }
         for entree in entrees
     ]
@@ -101,10 +103,15 @@ def export_audit_csv(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> Response:
+    if not anonymiser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Export non anonymise interdit",
+        )
     contenu = export_journal_csv(
         db,
         company_id=company.id,
-        anonymiser=anonymiser,
+        anonymiser=True,
         action=action,
         entity=entity,
         user_id=user_id,

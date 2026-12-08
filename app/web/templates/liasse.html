@@ -136,7 +136,7 @@
       Cotisation minimale <strong>exonérée</strong> (CGI art. 144-I-C-1° :
       {{ exo_cm.duree_exoneration_mois }} premiers mois{% if exo_cm.fin_exoneration %},
       jusqu'au {{ exo_cm.fin_exoneration | date_fr }}{% endif %}) — base hors TVA
-      {{ calcul.base_cotisation_minimale | amount }} DH, aucun montant dû à ce titre.
+      {{ calcul.base_cotisation_minimale | amount }} DH, montant simulé nul à ce titre.
     </div>
     {% elif calcul.is_theorique == 0 and calcul.cotisation_minimale > 0 %}
     <div class="hint">
@@ -165,7 +165,7 @@
     <div class="value">{{ dossier.liasse.nb_cellules }} cellule(s)</div>
     <div class="hint">
       {{ dossier.liasse.nb_tableaux }} tableau(x) &middot;
-      {{ dossier.liasse.cellules_sans_valeur | length }} à compléter &middot;
+      {{ dossier.liasse.cellules_sans_valeur | length }} cellule(s) codifiée(s) sans valeur &middot;
       schéma id {{ contrat.modele_id if contrat else '—' }}
       ({{ contrat.tableaux | length if contrat else 0 }} tableaux,
       {{ contrat.codes | length if contrat else 0 }} codes)
@@ -217,6 +217,7 @@
 <div class="card">
   <header><span>Cellules de la liasse ({{ dossier.liasse.nb_cellules }})</span></header>
   <div class="body">
+    <p class="hint">Codification partielle : le nombre de cellules produites ou sans valeur ne mesure pas la complétude réglementaire. Signes et correspondances EDI à qualifier avant toute transmission.</p>
     {% if dossier.liasse.nb_cellules %}
     <table>
       <thead>
@@ -246,15 +247,15 @@
       Aucune cellule : le référentiel de codification
       (<code>referentiels/liasse/codification_liasse.csv</code>) ne décrit pas encore de
       correspondance <code>codeEdi</code> ↔ rubrique pour ce modèle — l'annexe DGI
-      « Codification des cellules » n'est pas fournie (ambiguïté A22). Utilisez l'EFI
-      assisté ci-dessous.
+      « Codification des cellules » n'est pas fournie (ambiguïté A22). Les tableaux
+      ci-dessous sont consultables uniquement ; export EFI et dépôt suspendus.
     </p>
     {% endif %}
   </div>
 </div>
 
 <div class="card">
-  <header><span>EFI assisté par tableau ({{ dossier.efi | length }} feuille(s))</span></header>
+  <header><span>EFI — consultation provisoire par tableau ({{ dossier.efi | length }} feuille(s))</span></header>
   <div class="body">
     {% for feuille in dossier.efi %}
     <h3 style="margin:12px 0 6px 0; font-size:14px">
@@ -275,7 +276,7 @@
           <td>{{ ligne.libelle or '' }}</td>
           <td>{{ ligne.numero_ligne if ligne.numero_ligne is not none else '' }}</td>
           <td class="num">{{ ligne.valeur if ligne.valeur is not none else '—' }}</td>
-          <td>{{ 'saisie à reporter' if ligne.etat == 'a_completer' else 'valeur produite' }}</td>
+          <td>{{ 'donnée à justifier (consultation)' if ligne.etat == 'a_completer' else 'valeur indicative' }}</td>
           <td style="font-size:12px">{{ ligne.source or '' }}</td>
         </tr>
         {% endfor %}
@@ -292,7 +293,7 @@
       <thead>
         <tr>
           <th>Exercice</th><th>Modèle</th><th>Dépôt</th><th>Statut</th><th>Cellules</th>
-          <th>Impôt dû</th><th>Fichier</th><th>Empreinte</th><th>Dépôt le</th><th>Accusé le</th>
+          <th>Montant historique enregistré</th><th>Fichier</th><th>Empreinte</th><th>Dépôt le</th><th>Accusé le</th>
         </tr>
       </thead>
       <tbody>

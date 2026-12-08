@@ -1269,7 +1269,7 @@ def mouvements_amortissements(
     """Mouvements des amortissements (ANO-DEMO-008), jamais additionnes aux dots.
 
     Les amortissements cumules (28x, stock au bilan) et les dotations de
-    l'exercice (619x, flux du CPC) sont deux indicateurs distincts : la note
+    l'exercice (6191/6192/6193, flux du CPC) sont deux indicateurs distincts : la note
     presente l'ouverture, les dotations constatees, les amortissements des
     biens sortis et le cumul de cloture, controle contre la comptabilite.
     """
@@ -1292,7 +1292,7 @@ def mouvements_amortissements(
     lignes = movements(db, company_id, debut, fin)
     dotations = money(
         sum(
-            (l["solde"] for l in lignes if l["account_number"].startswith("619")),
+            (l["solde"] for l in lignes if l["account_number"].startswith(("6191", "6192", "6193"))),
             Decimal("0"),
         )
     )
@@ -1439,27 +1439,21 @@ def notes_etic(
     )
     note_amortissements = note(
         4,
-        "Amortissements des immobilisations et dotations de l'exercice",
+        "Amortissements, provisions et dotations de l'exercice",
         ("28", "29", "619"),
-        "Deux natures distinctes sont presentees ici : les amortissements "
-        "cumules (28x/29x) sont un stock au bilan, les dotations (619x) un "
-        "flux de l'exercice au CPC. Le total porte sur le stock ; le flux a "
-        "son propre sous-total (ANO-DEMO-008).",
+        "Soldes signes debit moins credit : 28x amortissements, 29x provisions "
+        "pour depreciation des immobilisations, 6191/6192/6193 dotations aux "
+        "amortissements. Les autres 619x sont distinctes, sans addition stock/flux.",
     )
-    # Ne jamais additionner un stock (28x/29x, solde crediteur) et un flux
-    # (619x, solde debiteur) dans un meme total : le total affiche est celui des
-    # amortissements cumules, les dotations de l'exercice ont leur sous-total.
     note_amortissements["sous_totaux"] = [
-        (
-            "Amortissements cumules (28x/29x) — stock au bilan",
-            total("28", "29"),
-        ),
-        (
-            "Dotations de l'exercice (619x) — flux du CPC",
-            total("619"),
-        ),
+        ("Amortissements cumules (28x) — stock au bilan", total("28")),
+        ("Provisions pour depreciation des immobilisations (29x)", total("29")),
+        ("Dotations aux amortissements (6191/6192/6193) — flux du CPC",
+         total("6191", "6192", "6193")),
+        ("Autres dotations 619x — hors amortissements",
+         money(total("619") - total("6191", "6192", "6193"))),
     ]
-    note_amortissements["total"] = total("28", "29")
+    note_amortissements["total"] = total("28")
     note_amortissements["total_libelle"] = "Total amortissements cumules (stock bilan)"
     mouv_amort = mouvements_amortissements(db, company_id, date_to.year)
     note_amortissements["mouvements"] = {
@@ -1471,7 +1465,7 @@ def notes_etic(
                 mouv_amort["ouverture"],
             ),
             (
-                "Dotations de l'exercice constatees (619x)",
+                "Dotations aux amortissements (6191/6192/6193)",
                 mouv_amort["dotations"],
             ),
             (

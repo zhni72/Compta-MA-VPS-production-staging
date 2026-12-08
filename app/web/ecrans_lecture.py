@@ -633,10 +633,13 @@ def page_a_nouveaux(
             {"label": "Lignes", "valeur": str(controle["nb_lignes"])},
             {
                 "label": "Equilibre",
-                "valeur": "equilibre" if controle["equilibre"] else "desequilibre",
-                "niveau": "positive" if controle["equilibre"] else "negative",
+                "valeur": ("Non applicable" if controle["equilibre"] is None else
+                           "equilibre" if controle["equilibre"] else "desequilibre"),
+                "niveau": ("" if controle["equilibre"] is None else
+                           "positive" if controle["equilibre"] else "negative"),
             },
-            {"label": "Scellee", "valeur": "oui" if controle["scellee"] else "non"},
+            {"label": "Scellee", "valeur": ("Non applicable" if not controle["existe"] else
+                                              "oui" if controle["scellee"] else "non")},
         ],
         tableaux=[
             {
@@ -662,7 +665,8 @@ def page_a_nouveaux(
                     ["Ecriture", precedent["entry_number"] or "aucune"],
                     ["Total debit", _montant(precedent["total_debit"])],
                     ["Total credit", _montant(precedent["total_credit"])],
-                    ["Equilibre", "oui" if precedent["equilibre"] else "non"],
+                    ["Equilibre", "Non applicable" if precedent["equilibre"] is None else
+                     "oui" if precedent["equilibre"] else "non"],
                 ],
                 "alignement": "right",
             },

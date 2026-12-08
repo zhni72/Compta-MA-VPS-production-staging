@@ -684,8 +684,8 @@ def controles_fiscaux(
             "fiscal.exercice_non_clos",
             "bloquant",
             f"Exercice {annee} en statut « {exercice.status} » : la déclaration de "
-            "résultat et la liasse exigent des comptes définitifs. Clôturez "
-            "l'exercice (écran Exercices) avant de déposer.",
+            "résultat et la liasse exigent des comptes définitifs. La clôture est "
+            "une condition nécessaire mais ne lève pas la suspension fiscale.",
         )
     balance = reconciliation_balance(db, company.id, annee)
     if not balance["equilibre"]:
@@ -741,7 +741,7 @@ def controles_fiscaux(
             "fiscal.cotisation_minimale_due",
             "avertissement",
             f"Cotisation minimale ({calcul['cotisation_minimale']} DH) supérieure à "
-            f"l'IS ({calcul['is_theorique']} DH) : c'est elle qui est due "
+            f"l'IS ({calcul['is_theorique']} DH) : elle est retenue dans la simulation "
             "(CGI art. 144), y compris en cas de déficit.",
         )
     if calcul["deficit_constate"]:
@@ -756,7 +756,7 @@ def controles_fiscaux(
         ajouter(
             "fiscal.solde_a_payer",
             "information",
-            f"Solde d'IS à payer : {calcul['solde_a_payer']} DH (impôt dû "
+            f"Solde fiscal simulé : {calcul['solde_a_payer']} DH (impôt simulé "
             f"{calcul['impot_du']} DH - acomptes et crédits "
             f"{calcul['total_credits']} DH).",
         )
@@ -765,7 +765,7 @@ def controles_fiscaux(
             "fiscal.excedent_acomptes",
             "information",
             f"Excédent d'acomptes de {calcul['excedent_a_reporter']} DH "
-            "(imputable sur les acomptes suivants ou à restituer).",
+            "(simulation : imputation ou restitution à qualifier).",
         )
     ajouter(
         "fiscal.recap",
@@ -774,7 +774,7 @@ def controles_fiscaux(
         f"réintégrations {calcul['total_reintegrations']} DH, déductions "
         f"{calcul['total_deductions']} DH, résultat fiscal "
         f"{calcul['resultat_fiscal']} DH, IS {calcul['is_theorique']} DH, "
-        f"cotisation minimale {calcul['cotisation_minimale']} DH, impôt dû "
+        f"cotisation minimale {calcul['cotisation_minimale']} DH, impôt simulé "
         f"{calcul['impot_du']} DH.",
     )
     return controles
