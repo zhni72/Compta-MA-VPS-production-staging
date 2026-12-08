@@ -752,10 +752,11 @@ def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
                         else str(valeur),
                     ]
                 )
+        sous_totaux = note.get("sous_totaux", [])
         if note["commentaire"]:
             lignes.append(([""] * (nb - 1)) + [note["commentaire"]])
         total = None
-        if note["total"] is not None:
+        if note["total"] is not None and not sous_totaux:
             total = ([""] * (nb - 1)) + [format_montant(note["total"])]
         colonnes = tuple(
             Colonne(
@@ -773,6 +774,19 @@ def pdf_etic(db: Session, company: Company, exercice: int) -> bytes:
                 total=total,
             )
         )
+        if sous_totaux:
+            tableaux.append(
+                Tableau(
+                    titre=f"Note {note['numero']} - Sous-totaux",
+                    colonnes=(Colonne("Rubrique", largeur=120),
+                              Colonne("Montant", largeur=40, alignement="right")),
+                    lignes=[[str(libelle), format_montant(montant)]
+                            for libelle, montant in sous_totaux],
+                    total=[str(note.get("total_libelle") or "Total"),
+                           format_montant(note["total"])]
+                    if note["total"] is not None else None,
+                )
+            )
         mouvements = note.get("mouvements")
         if mouvements:
             titres_mouv = mouvements["colonnes"]
