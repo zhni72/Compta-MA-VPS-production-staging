@@ -1441,10 +1441,26 @@ def notes_etic(
         4,
         "Amortissements des immobilisations et dotations de l'exercice",
         ("28", "29", "619"),
-        "Les dotations de l'exercice (619x) figurent au CPC ; les amortissements "
-        "cumules (28x) sont deduits de l'actif. Le tableau des mouvements "
-        "ci-apres distingue les deux indicateurs (ANO-DEMO-008).",
+        "Deux natures distinctes sont presentees ici : les amortissements "
+        "cumules (28x/29x) sont un stock au bilan, les dotations (619x) un "
+        "flux de l'exercice au CPC. Le total porte sur le stock ; le flux a "
+        "son propre sous-total (ANO-DEMO-008).",
     )
+    # Ne jamais additionner un stock (28x/29x, solde crediteur) et un flux
+    # (619x, solde debiteur) dans un meme total : le total affiche est celui des
+    # amortissements cumules, les dotations de l'exercice ont leur sous-total.
+    note_amortissements["sous_totaux"] = [
+        (
+            "Amortissements cumules (28x/29x) — stock au bilan",
+            total("28", "29"),
+        ),
+        (
+            "Dotations de l'exercice (619x) — flux du CPC",
+            total("619"),
+        ),
+    ]
+    note_amortissements["total"] = total("28", "29")
+    note_amortissements["total_libelle"] = "Total amortissements cumules (stock bilan)"
     mouv_amort = mouvements_amortissements(db, company_id, date_to.year)
     note_amortissements["mouvements"] = {
         "titre": "Mouvements des amortissements (rubriques reglementaires)",
@@ -1493,7 +1509,13 @@ def notes_etic(
         note_immobilisations(db, company_id, date_to.year),
         note(3, "Immobilisations brutes (classes 2)", ("21", "22", "23", "24", "27")),
         note_amortissements,
-        note(5, "Stocks et provisions pour depreciation", ("31", "32", "33", "39")),
+        note(
+            5,
+            "Stocks et provisions pour depreciation",
+            ("31", "32", "33", "39"),
+            "Total = stocks bruts (31/32/33) diminues des provisions (39, solde "
+            "crediteur) : montant net presente au bilan.",
+        ),
         note(6, "Creances de l'actif circulant et provisions", ("34", "49")),
         note(7, "Tresorerie et concours bancaires courants", ("51", "55")),
         note(

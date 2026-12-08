@@ -46,7 +46,7 @@
     <div class="value">
       {% if completude %}{{ completude.nb_fournies }}/{{ completude.nb_exigees }}{% else %}—{% endif %}
     </div>
-    <div class="hint">Pièces obligatoires fournies &middot; PDF ≤ 10 Mo par fichier</div>
+    <div class="hint">Dossier final (paiement inclus).{% if completude %}<br>Avant soumission : {{ completude.nb_fournies_soumission }}/{{ completude.nb_exigees_soumission }}{% endif %} &middot; PDF ≤ 10 Mo par fichier.</div>
   </div>
   <div class="kpi {{ 'positive' if taxes and taxes.solde == 0 else '' }}">
     <div class="label">Taxes du dépôt</div>

@@ -27,6 +27,14 @@ from app.services.period_locks import verrouiller_periode
 
 pytestmark = pytest.mark.usefixtures("ctx")
 
+@pytest.fixture(autouse=True)
+def horloge_greffe(monkeypatch):
+    class Horloge(date):
+        @classmethod
+        def today(cls):
+            return cls(2027, 6, 15)
+    monkeypatch.setattr(greffe, "date", Horloge)
+
 PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 TAILLE_10_MO = 10 * 1024 * 1024
 
@@ -54,7 +62,7 @@ def _dossier(db, ctx, *, exercice: int | None = None, **kwargs) -> greffe.Greffe
         "exercice": year,
         "user_id": ctx["user"].id,
         "forme_juridique": "SARL",
-        "date_ag": date(year, 6, 10),
+        "date_ag": date(year + 1, 6, 10),
         "montant_taxes": Decimal("350"),
     }
     parametres.update(kwargs)
@@ -276,7 +284,7 @@ def test_soumission_apres_pieces_et_controles_verts(db, ctx):
     greffe.changer_etat(db, depot, "en_cours", user_id=ctx["user"].id)
     db.commit()
     assert depot.statut == "en_cours"
-    assert depot.date_soumission == date.today()
+    assert depot.date_soumission == date(2027, 6, 15)
 
 
 # ---------------------------------------------------------------------------
@@ -378,7 +386,7 @@ def test_soumission_hors_delai_avertissement_puis_forcage(db, ctx):
 def test_alerte_paiement_trois_jours_puis_extinction(db, ctx):
     """L'alerte 3 jours nait de l'approbation et disparait au paiement."""
     depot = _dossier_approuve(db, ctx)
-    assert depot.date_limite_paiement == date.today() + timedelta(days=3)
+    assert depot.date_limite_paiement == date(2027, 6, 15) + timedelta(days=3)
     alertes = greffe.alertes_depot(db, depot)
     codes = {alerte["code"] for alerte in alertes}
     assert "greffe.paiement_3_jours" in codes
@@ -498,7 +506,7 @@ def test_assembler_dossier_zip_manifeste_et_integrite(db, ctx):
     from app.services.pdf_documents import pdf_pv_ag
 
     (settings.greffe_racine / document.chemin).write_bytes(
-        pdf_pv_ag(db, ctx["company"], ctx["year"], date_ag=date(ctx["year"], 6, 9))
+        pdf_pv_ag(db, ctx["company"], ctx["year"], date_ag=date(ctx["year"] + 1, 6, 9))
     )
     with pytest.raises(greffe.GreffeError) as erreur:
         greffe.assembler_dossier(db, ctx["company"], depot)
@@ -579,6 +587,10 @@ def test_amende_hors_delai_et_provision_6195_1515(db, ctx):
     assert "greffe.ag_hors_delai" in alertes
     assert "greffe.amende_a_preciser" in _codes(greffe.controles_depot(db, depot))
 
+    # Exercice ouvert correspondant a l'horloge de test.
+    get_or_create_fiscal_year(db, ctx["company"], 2027)
+    db.commit()
+
     resultat = greffe.comptabiliser_amende(
         db, ctx["company"], depot, montant="1500", user_id=ctx["user"].id
     )
@@ -631,3 +643,15 @@ def test_etat_depots_et_alertes_globales(db, ctx):
     assert etat_2025["nb_dossiers"] == 1
     assert etat_2025["dossiers"][0]["amende_montant"] is None
     assert etat_2025["dossiers"][0]["certificat_archive"] is False
+
+
+def test_qualite_ag_avant_fin_exercice_bloquee(db, ctx):
+    depot = _dossier(db, ctx, date_ag=date(ctx["year"], 12, 10))
+    assert "greffe.ag_avant_cloture" in _codes_bloquants(greffe.controles_depot(db, depot))
+    with pytest.raises(greffe.GreffeError, match="date d'AG"):
+        greffe.changer_etat(db, depot, "en_cours", forcer_hors_delai=True)
+    assert depot.statut == "nouveau"
+    with pytest.raises(greffe.GreffeError, match="Date d'AG"):
+        greffe.generer_pieces(db, depot, company=ctx["company"])
+    c = greffe.taux_completude(db, depot)
+    assert c["nb_exigees_soumission"] < c["nb_exigees"]

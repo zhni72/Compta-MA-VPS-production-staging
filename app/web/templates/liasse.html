@@ -97,7 +97,7 @@
       &middot; source : <code>{{ calcul.regime_source }}</code>
     </p>
     {% if calcul.regime_qualification_manquante %}
-    <p class="hint" style="margin:0">{{ calcul.regime_motif_qualification_manquante }}</p>
+    <p class="hint" style="margin:0">Qualification non disponible : régime de droit commun utilisé à titre indicatif. Les opérations de qualification sont suspendues.</p>
     {% endif %}
   </div>
 </div>
@@ -115,14 +115,50 @@
       déductions {{ calcul.total_deductions | amount }} DH
     </div>
   </div>
+  {% set exo_cm = calcul.exoneration_cotisation_minimale %}
+  {% set cm_retenue = calcul.cotisation_minimale_due and calcul.cotisation_minimale_due > 0 %}
   <div class="kpi">
-    <div class="label">Impôt dû (IS ou CM)</div>
+    <div class="label">Impôt simulé sur le résultat (IS ou CM)</div>
     <div class="value">{{ calcul.impot_du | amount }} DH</div>
+    {% if exo_cm and not exo_cm.fin_butee_constitution %}
+    <p class="hint">Date de constitution manquante : la limite maximale d’exonération reste à vérifier. Simulation non opposable.</p>
+    {% endif %}
+    {% if cm_retenue %}
     <div class="hint">
-      IS {{ calcul.is_theorique | amount }} DH &middot;
-      cotisation minimale {{ calcul.cotisation_minimale | amount }} DH
-      (base CM hors TVA {{ calcul.base_cotisation_minimale | amount }} DH)
+      Retenu : <strong>cotisation minimale</strong>
+      {{ calcul.cotisation_minimale | amount }} DH, supérieure à l'IS théorique
+      {{ calcul.is_theorique | amount }} DH — base CM hors TVA
+      {{ calcul.base_cotisation_minimale | amount }} DH.
     </div>
+    {% elif exo_cm and exo_cm.exoneree %}
+    <div class="hint">
+      Retenu : <strong>IS théorique</strong> {{ calcul.is_theorique | amount }} DH.
+      Cotisation minimale <strong>exonérée</strong> (CGI art. 144-I-C-1° :
+      {{ exo_cm.duree_exoneration_mois }} premiers mois{% if exo_cm.fin_exoneration %},
+      jusqu'au {{ exo_cm.fin_exoneration | date_fr }}{% endif %}) — base hors TVA
+      {{ calcul.base_cotisation_minimale | amount }} DH, aucun montant dû à ce titre.
+    </div>
+    {% elif calcul.is_theorique == 0 and calcul.cotisation_minimale > 0 %}
+    <div class="hint">
+      Retenu : <strong>cotisation minimale</strong>
+      {{ calcul.cotisation_minimale | amount }} DH — résultat fiscal nul ou
+      déficitaire, donc IS théorique 0,00 DH (base CM hors TVA
+      {{ calcul.base_cotisation_minimale | amount }} DH).
+    </div>
+    {% elif calcul.cotisation_minimale == 0 and calcul.base_cotisation_minimale > 0 %}
+    <div class="hint">
+      Retenu : <strong>IS théorique</strong> {{ calcul.is_theorique | amount }} DH.
+      Cotisation minimale nulle alors que la base hors TVA atteint
+      {{ calcul.base_cotisation_minimale | amount }} DH : <strong>écart à
+      qualifier</strong> (le calcul n'est pas corrigé automatiquement).
+    </div>
+    {% else %}
+    <div class="hint">
+      Retenu : <strong>IS théorique</strong> {{ calcul.is_theorique | amount }} DH ;
+      cotisation minimale comparée {{ calcul.cotisation_minimale | amount }} DH
+      (base CM hors TVA {{ calcul.base_cotisation_minimale | amount }} DH).
+    </div>
+    {% endif %}
   </div>
   <div class="kpi">
     <div class="label">Liasse alimentée</div>

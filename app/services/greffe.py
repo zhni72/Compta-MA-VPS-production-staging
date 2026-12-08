@@ -865,8 +865,13 @@ def generer_pieces(
             "Le dossier est « Déposé » : les pièces générées ne peuvent plus être "
             "remplacées."
         )
+    date_candidate = date_ag if date_ag is not None else deposit.date_ag
+    exercice_row = get_fiscal_year(db, deposit.company_id, deposit.exercice)
+    if date_candidate is not None and date_candidate <= (exercice_row.end_date or year_bounds(deposit.exercice)[1]):
+        raise GreffeError("Date d'AG d'approbation incompatible avec la fin de l'exercice.")
+    if date_candidate is not None and date_candidate > date.today():
+        raise GreffeError("Date d'AG future : le PV ne peut pas attester une assemblée non tenue.")
     if date_ag is not None:
-        # Date d'assemblee fournie : enregistree **avant** generation (traçabilite).
         deposit.date_ag = date_ag
     if deposit.date_ag is None:
         raise GreffeError(
@@ -982,7 +987,10 @@ def taux_completude(db: Session, deposit: GreffeDeposit) -> dict:
     manquantes = [ligne["libelle"] for ligne in obligatoires if not ligne["fournie"]]
     total = len(obligatoires)
     fournies = len(obligatoires) - len(manquantes)
+    avant_soumission = [l for l in obligatoires if l["code"] not in PIECES_DIFFEREES]
     return {
+        "nb_exigees_soumission": len(avant_soumission),
+        "nb_fournies_soumission": sum(bool(l["fournie"]) for l in avant_soumission),
         "nb_exigees": total,
         "nb_fournies": fournies,
         "ratio": (fournies / total) if total else 1.0,
@@ -1176,6 +1184,18 @@ def controles_depot(
             "provisoires (le greffe exige des comptes définitifs). Clôturez "
             "l'exercice (écran Exercices) avant de soumettre.",
         )
+
+    # Date de l'AG d'approbation annuelle : postérieure à la fin réelle de l'exercice.
+    exercice_row = get_fiscal_year(db, deposit.company_id, deposit.exercice)
+    fin_exercice = exercice_row.end_date or year_bounds(deposit.exercice)[1]
+    if deposit.date_ag is not None and deposit.date_ag <= fin_exercice:
+        ajouter("greffe.ag_avant_cloture", "bloquant",
+                "Date d'AG d'approbation incompatible avec la fin de l'exercice : "
+                "corrigez la date avant toute soumission.")
+    elif deposit.date_ag is None:
+        ajouter("greffe.ag_absente", "bloquant", "Date d’AG d’approbation non renseignée.")
+    elif deposit.date_ag > jour:
+        ajouter("greffe.ag_future", "bloquant", "AG prévue dans le futur : dossier préparatoire uniquement.")
 
     # 2. Bilan equilibre (etats de synthese generes sans anomalie).
     _, date_to = year_bounds(deposit.exercice)
@@ -1475,6 +1495,13 @@ def changer_etat(
             f"« {GREFFE_ETAT_LABELS.get(etat, etat)} » (piste d'audit)."
         )
 
+    if etat in (ETAT_EN_COURS, ETAT_APPROUVE, ETAT_DEPOSE):
+        exercice_row = get_fiscal_year(db, deposit.company_id, deposit.exercice)
+        fin_exercice = exercice_row.end_date or year_bounds(deposit.exercice)[1]
+        if deposit.date_ag is not None and deposit.date_ag <= fin_exercice:
+            raise GreffeError("Transition refusée : date d'AG d'approbation antérieure ou égale à la fin de l'exercice.")
+        if deposit.date_ag is not None and deposit.date_ag > jour:
+            raise GreffeError("Transition refusée : date d'AG future.")
     if etat == ETAT_EN_COURS:
         controles = controles_depot(
             db,

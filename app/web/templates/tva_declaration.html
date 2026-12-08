@@ -5,23 +5,48 @@
    masques a l'impression ; les tableaux restent lisibles sur une page A4. #}
 {% block head_extra %}
 <style>
+  /* Écran : le bandeau d'identité est réservé à l'impression. */
+  .tva-print-head { display: none; }
   @media print {
     @page { size: A4 portrait; margin: 12mm 12mm 14mm; }
-    body { font-size: 10.5pt; }
+    body { font-size: 9.5pt; color: #000; }
     .topbar, .sidebar, .nav-toggle, .nav-backdrop, .actions, .filters,
     .no-print, .breadcrumb { display: none !important; }
-    .content { padding: 0 !important; }
-    .page-head h1 { font-size: 16pt; margin: 0 0 4pt; }
-    .grid { display: block !important; }
-    .grid > * { margin-bottom: 8pt; }
+    .content { padding: 0 !important; max-width: none !important; }
+    /* Bandeau d'identité imprimé : qui dépose, quelle période, quelle échéance. */
+    .tva-print-head {
+      display: block;
+      border-bottom: 1.5pt solid #0b3c5d;
+      margin-bottom: 4mm;
+      padding-bottom: 2mm;
+    }
+    .tva-print-head .societe { font-size: 13pt; font-weight: 700; color: #0b3c5d; }
+    .tva-print-head .identifiants { font-size: 8.5pt; color: #333; margin-top: 1mm; }
+    .tva-print-head .declaration-titre {
+      font-size: 11pt;
+      font-weight: 700;
+      margin-top: 2mm;
+      text-transform: uppercase;
+      letter-spacing: .5pt;
+    }
+    .tva-print-head .periode { font-size: 9.5pt; color: #222; }
+    .tva-print-head .demo { font-size: 8.5pt; font-style: italic; color: #8a4b00; }
+    .page-head h1 { font-size: 13pt; margin: 0 0 2pt; }
+    /* Deux colonnes conservées à l'impression : la déclaration tient sur une page. */
+    .grid.cols-4 { display: grid !important; grid-template-columns: repeat(4, 1fr); gap: 3mm; }
+    .grid.cols-2 { display: grid !important; grid-template-columns: 1fr 1fr; gap: 3mm; }
+    .grid > * { margin-bottom: 0 !important; }
     .card { border: 1px solid #7c8b99 !important; box-shadow: none !important; break-inside: avoid; }
-    .card > header { background: #eef2f6 !important; color: #0b3c5d !important; }
+    .card > header { background: #eef2f6 !important; color: #0b3c5d !important; font-size: 9pt; }
     .table-wrap, .card > .body { overflow: visible !important; max-height: none !important; }
-    table.data { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
-    table.data th, table.data td { border: 1px solid #98a6b3 !important; padding: 3pt 5pt; }
+    table.data { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+    table.data th, table.data td { border: 1px solid #98a6b3 !important; padding: 2pt 4pt !important; }
     table.data tr { break-inside: avoid; }
-    .kpi { border: 1px solid #98a6b3 !important; padding: 6pt; break-inside: avoid; }
-    .kpi .value { font-size: 13pt; }
+    .kpi { border: 1px solid #98a6b3 !important; padding: 3mm; break-inside: avoid; }
+    .kpi .label { font-size: 8pt; }
+    .kpi .value { font-size: 11pt; }
+    .kpi .hint, .field-help { font-size: 8pt; }
+    .alert { border: 1px solid #98a6b3 !important; padding: 2mm !important; font-size: 8.5pt; }
     a[href]::after { content: ""; }
   }
 </style>
@@ -38,9 +63,39 @@
   </div>
   <div class="actions">
     <button class="btn" type="button" onclick="window.print()">Imprimer</button>
-    {% if company %}<a class="btn" href="/parametres/societe">Régime : {{ company.vat_regime }}</a>{% endif %}
+    {% if company %}<a class="btn no-print" href="/parametres/societe">Régime : {{ company.vat_regime }}</a>{% endif %}
   </div>
 </div>
+
+{# Bandeau visible **uniquement à l'impression** : identité du déposant, période
+   déclarative et échéance légale — la déclaration papier/PDF doit être
+   auto-portante, sans dépendre de la navigation de l'écran. #}
+<div class="tva-print-head">
+  <div class="societe">
+    {{ company.name if company else 'Société' }}{% if company and company.legal_form %} — {{ company.legal_form }}{% endif %}
+  </div>
+  <div class="identifiants">
+    {% if company and company.ice %}ICE : {{ company.ice }}{% endif %}
+    {% if company and company.fiscal_id %} · IF : {{ company.fiscal_id }}{% endif %}
+    {% if company and company.rc %} · RC : {{ company.rc }}{% endif %}
+    {% if company and company.patente %} · Patente : {{ company.patente }}{% endif %}
+    {% if company and company.address %} · {{ company.address }}{% if company.city %} — {{ company.city }}{% endif %}{% endif %}
+  </div>
+  <div class="declaration-titre">TVA — état comptable préparatoire — {{ libelle }}</div>
+  <div class="periode">
+    Période du {{ debut | date_fr }} au {{ fin | date_fr }} &middot;
+    régime {{ company.vat_regime if company else '—' }} &middot;
+    échéance de dépôt : {{ declaration.echeance | date_fr }}
+  </div>
+  {% if is_demo %}
+  <div class="demo">
+    LACOMPTA.MA — DEMO · Environnement de formation (données fictives) : document
+    sans valeur comptable ni fiscale.
+  </div>
+  {% endif %}
+</div>
+
+<div class="alert alert-warning" role="status">État comptable préparatoire : montants du grand livre, non validés pour transmission. Vérifier le fait générateur, les règlements, le droit à déduction et les crédits antérieurs avant toute déclaration.</div>
 
 {% if coherence and not coherence.coherent %}
 <div class="alert alert-warning" role="status">
@@ -68,10 +123,10 @@
   <div class="kpi">
     <div class="label">TVA déductible (3455)</div>
     <div class="value">{{ declaration.tva_deductible | money }}</div>
-    <div class="hint">Sur les achats et charges</div>
+    <div class="hint">Mouvements comptables (achats, charges, immobilisations)</div>
   </div>
   <div class="kpi {{ 'negative' if declaration.tva_a_payer > 0 else 'positive' }}">
-    <div class="label">{{ "TVA à payer" if declaration.tva_a_payer > 0 else "Crédit de TVA" }}</div>
+    <div class="label">{{ "Solde comptable positif" if declaration.tva_a_payer > 0 else "Solde comptable créditeur" }}</div>
     <div class="value">
       {{ (declaration.tva_a_payer if declaration.tva_a_payer > 0 else declaration.credit_tva_a_reporter) | money }}
     </div>
@@ -126,7 +181,7 @@
   <div class="card">
     <header>
       <span>Ventilation de la TVA par taux — ventes (collectée) et achats (déductible)</span>
-      <a class="btn btn-small btn-primary" href="/tva/edi?year={{ exercice }}&quarter={{ quarter }}&month={{ month }}">Relevé des déductions (XML DGI)</a>
+      <a class="btn btn-small btn-primary no-print" href="/tva/edi?year={{ exercice }}&quarter={{ quarter }}&month={{ month }}">Relevé des déductions (XML DGI)</a>
     </header>
     <div class="body tight table-wrap">
       <table class="data">

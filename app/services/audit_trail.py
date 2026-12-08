@@ -20,7 +20,7 @@ import io
 import json
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import ENTRY_STATUS_DRAFT, ENTRY_STATUS_VALIDATED, AuditLog, Entry, User
@@ -41,6 +41,10 @@ CHAMPS_PERSONNELS = (
 )
 
 MASQUE = "***masque (loi 09-08)***"
+
+# Tailles de page proposees par l'ecran du journal (pagination **serveur**).
+PAGES_JOURNAL: tuple[int, ...] = (25, 50, 100)
+PAGE_JOURNAL_DEFAUT = 50
 
 
 def contenu_canonique(entry: Entry, *, previous_hash: str | None) -> str:
@@ -205,12 +209,54 @@ def verifier_chainage(db: Session, company_id: int) -> dict:
 # ---------------------------------------------------------------------------
 # Journal d'audit exploitable
 # ---------------------------------------------------------------------------
+def _conditions_journal(
+    *,
+    company_id: int | None = None,
+    action: str | None = None,
+    entity: str | None = None,
+    entity_id: int | None = None,
+    user_id: int | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    search: str | None = None,
+) -> list:
+    """Criteres de selection du journal, partages par l'ecran, le compte et l'export.
+
+    Un seul jeu de criteres evite que la pagination, le total affiche et l'export
+    CSV ne divergent (meme filtre = meme perimetre). Le **dossier** est toujours
+    borne par `company_id` : le journal n'est jamais consulte hors du dossier
+    autorise par la session (habilitations existantes).
+    """
+    conditions: list = []
+    if company_id is not None:
+        conditions.append(AuditLog.company_id == company_id)
+    if action:
+        conditions.append(AuditLog.action == action)
+    if entity:
+        conditions.append(AuditLog.entity == entity)
+    if entity_id is not None:
+        conditions.append(AuditLog.entity_id == entity_id)
+    if user_id is not None:
+        conditions.append(AuditLog.user_id == user_id)
+    if date_from is not None:
+        conditions.append(AuditLog.created_at >= date_from)
+    if date_to is not None:
+        conditions.append(AuditLog.created_at < _lendemain(date_to))
+    if search:
+        # Recherche uniquement sur les métadonnées visibles, jamais le JSON brut.
+        motif = "%" + search.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        conditions.append(or_(AuditLog.action.ilike(motif, escape="!"),
+                              AuditLog.entity.ilike(motif, escape="!")))
+    return conditions
+
+
 def journal_audit(
     db: Session,
     *,
     company_id: int | None = None,
     action: str | None = None,
     entity: str | None = None,
+    entity_id: int | None = None,
     user_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
@@ -218,24 +264,28 @@ def journal_audit(
     limit: int | None = 200,
     offset: int = 0,
 ) -> list[AuditLog]:
-    """Journal d'audit filtre (qui a fait quoi, quand, sur quoi)."""
-    requete = select(AuditLog)
-    if company_id is not None:
-        requete = requete.where(AuditLog.company_id == company_id)
-    if action:
-        requete = requete.where(AuditLog.action == action)
-    if entity:
-        requete = requete.where(AuditLog.entity == entity)
-    if user_id is not None:
-        requete = requete.where(AuditLog.user_id == user_id)
-    if date_from is not None:
-        requete = requete.where(AuditLog.created_at >= date_from)
-    if date_to is not None:
-        requete = requete.where(AuditLog.created_at < _lendemain(date_to))
-    if search:
-        motif = f"%{search.strip()}%"
-        requete = requete.where(AuditLog.payload_json.ilike(motif))
-    requete = requete.order_by(AuditLog.id.desc()).offset(offset)
+    """Journal d'audit filtre (qui a fait quoi, quand, sur quoi).
+
+    Tri **chronologique stable** : horodatage decroissant, departage par
+    l'identifiant technique (unique) — deux evenements de la meme seconde ne
+    peuvent donc ni permuter entre deux pages ni disparaitre d'une page a l'autre.
+    """
+    conditions = _conditions_journal(
+        company_id=company_id,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        user_id=user_id,
+        date_from=date_from,
+        date_to=date_to,
+        search=search,
+    )
+    requete = (
+        select(AuditLog)
+        .where(*conditions)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .offset(offset)
+    )
     if limit is not None:
         requete = requete.limit(limit)
     return list(db.execute(requete).scalars())
@@ -249,10 +299,49 @@ def _lendemain(jour: date) -> date:
 
 
 def compte_journal(db: Session, **filtres: object) -> int:
-    """Nombre d'entrees correspondant aux filtres (pagination de l'ecran)."""
+    """Nombre d'entrees correspondant aux filtres (pagination de l'ecran).
+
+    Comptage **SQL** (`COUNT`) et non chargement des lignes : le journal peut
+    contenir des milliers d'evenements, l'ecran ne doit en lire qu'une page.
+    """
     filtres.pop("limit", None)
     filtres.pop("offset", None)
-    return len(journal_audit(db, limit=None, **filtres))  # type: ignore[arg-type]
+    conditions = _conditions_journal(**filtres)  # type: ignore[arg-type]
+    requete = select(func.count(AuditLog.id)).where(*conditions)
+    return int(db.execute(requete).scalar_one() or 0)
+
+
+def page_journal(
+    db: Session,
+    *,
+    page: int = 1,
+    par_page: int = PAGE_JOURNAL_DEFAUT,
+    **filtres: object,
+) -> dict:
+    """Page du journal : lignes de la page, bornes et total (pagination serveur).
+
+    La taille de page est **bornee** aux valeurs proposees (`PAGES_JOURNAL`) : une
+    valeur hors liste retombe sur le defaut. La page demandee est ramenee dans les
+    bornes reelles — aucune page vide n'est presentee comme une absence de
+    resultat, et l'export CSV utilise les **memes** criteres.
+    """
+    par_page = par_page if par_page in PAGES_JOURNAL else PAGE_JOURNAL_DEFAUT
+    total = compte_journal(db, **filtres)
+    nb_pages = max(1, (total + par_page - 1) // par_page)
+    page = min(max(1, int(page or 1)), nb_pages)
+    offset = (page - 1) * par_page
+    lignes = journal_audit(db, limit=par_page, offset=offset, **filtres)  # type: ignore[arg-type]
+    return {
+        "lignes": lignes,
+        "total": total,
+        "page": page,
+        "par_page": par_page,
+        "nb_pages": nb_pages,
+        "debut": 0 if total == 0 else offset + 1,
+        "fin": offset + len(lignes),
+        "precedente": page - 1 if page > 1 else None,
+        "suivante": page + 1 if page < nb_pages else None,
+    }
 
 
 def actions_journal(db: Session, company_id: int | None = None) -> list[str]:
@@ -279,6 +368,14 @@ def utilisateurs_journal(db: Session, company_id: int | None = None) -> list[tup
     ]
 
 
+def entites_journal(db: Session, company_id: int | None = None) -> list[str]:
+    """Objets (entites) presents dans le journal — filtre « objet » de l'ecran."""
+    requete = select(AuditLog.entity).distinct().order_by(AuditLog.entity)
+    if company_id is not None:
+        requete = requete.where(AuditLog.company_id == company_id)
+    return [entite for entite in db.execute(requete).scalars() if entite]
+
+
 def anonymiser_payload(payload_json: str | None) -> str | None:
     """Masque les donnees personnelles d'une charge utile (loi 09-08 / CNDP).
 
@@ -288,16 +385,37 @@ def anonymiser_payload(payload_json: str | None) -> str | None:
     """
     if not payload_json:
         return payload_json
+    # Politique positive : les champs libres et inconnus ne sont jamais exposés.
+    # Les valeurs numériques de gestion explicitement admises restent utiles.
+    champs_numeriques = {"index", "exercice", "annee", "year", "exercice_source",
+        "exercice_cible", "nb_lignes", "total_debit", "total_credit", "montant",
+        "resultat_net", "resultat_reporte", "quantite", "total"}
+    champs_etats = {"statut", "etat_avant", "etat_apres", "statut_avant", "statut_apres"}
+    etats = {"open", "closed", "locked", "draft", "validated", "nouveau", "en_cours",
+             "approuve", "rejete", "depose", "amender", "annule"}
+    def nettoyer(valeur, cle=""):
+        if isinstance(valeur, dict):
+            resultat = {}
+            for k, v in valeur.items():
+                nom = str(k).casefold()
+                if nom in champs_numeriques and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    resultat[nom] = v
+                elif nom in champs_etats and isinstance(v, str) and v in etats:
+                    resultat[nom] = v
+                elif nom in {"avant", "apres", "details", "lignes", "donnees"} and isinstance(v, (dict, list)):
+                    resultat[nom] = nettoyer(v)
+                else:
+                    # Même les noms de clés arbitraires peuvent contenir des données privées.
+                    resultat["champs_masques"] = MASQUE
+            return resultat
+        if isinstance(valeur, list):
+            return [nettoyer(v) for v in valeur]
+        return MASQUE
     try:
         contenu = json.loads(payload_json)
-    except (TypeError, ValueError):
-        return payload_json
-    if not isinstance(contenu, dict):
-        return payload_json
-    for cle in list(contenu):
-        if cle.lower() in CHAMPS_PERSONNELS:
-            contenu[cle] = MASQUE
-    return json.dumps(contenu, ensure_ascii=False, sort_keys=True)
+        return json.dumps(nettoyer(contenu), ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        return MASQUE
 
 
 def export_journal_csv(
@@ -309,8 +427,8 @@ def export_journal_csv(
 ) -> str:
     """Export CSV du journal (separateur « ; », BOM UTF-8 pour Excel).
 
-    ``anonymiser = True`` (defaut) applique la minimisation des donnees
-    personnelles exigee par la loi 09-08.
+    Le masquage est obligatoire. Le parametre historique anonymiser est
+    conserve pour compatibilite, mais ne desactive plus la protection.
     """
     entrees = journal_audit(db, company_id=company_id, limit=None, **filtres)  # type: ignore[arg-type]
     tampon = io.StringIO()
@@ -328,9 +446,8 @@ def export_journal_csv(
         ]
     )
     for entree in entrees:
-        detail = entree.payload_json
-        if anonymiser:
-            detail = anonymiser_payload(detail)
+        # Aucun export brut tant que son autorisation specifique n’est pas qualifiee.
+        detail = anonymiser_payload(entree.payload_json)
         ecrivain.writerow(
             [
                 entree.created_at.strftime("%Y-%m-%d %H:%M:%S") if entree.created_at else "",
@@ -339,7 +456,7 @@ def export_journal_csv(
                 entree.entity,
                 entree.entity_id or "",
                 entree.company_id if entree.company_id is not None else "",
-                entree.ip_address or "",
+                MASQUE if entree.ip_address else "",
                 (detail or "").replace("\n", " "),
             ]
         )

@@ -494,50 +494,23 @@ def test_interface_is_et_liasse(client, db, ctx):
     assert xml_refuse.status_code == 303
     assert "Erreur" in unquote(xml_refuse.headers["location"])
 
-    # 2. Exercice clos : fichier XML validé, EFI assisté téléchargeable
+    # Même clos, l'exercice reste soumis à la quarantaine.
     exercice.status = "closed"
     db.commit()
     page = client.get("/liasse?year=2026&modele=normal")
     assert page.status_code == 200
-    assert "Conforme" in page.text
-    assert "LIASSE_1234567_2026.xml" in page.text
-
-    xml = client.get("/etats/liasse.xml?year=2026&modele=normal")
-    assert xml.status_code == 200, xml.text
-    assert "<Liasse>" in xml.text
-    assert "<codeEdi>13400</codeEdi>" in xml.text
-    assert 'filename="LIASSE_1234567_2026.xml"' in xml.headers["content-disposition"]
-
-    efi = client.get("/etats/liasse-efi.csv?year=2026&modele=normal")
-    assert efi.status_code == 200
-    assert "13400" in efi.text
-
-    # 3. Enregistrement puis dépôt avec accusé de réception
-    enregistrement = client.post(
-        "/liasse/enregistrer",
-        data={"year": "2026", "modele": "normal", "mode_depot": "EDI", "avec_xml": "1"},
-        follow_redirects=False,
-    )
-    assert enregistrement.status_code == 303, enregistrement.text
-    assert "enregistr%C3%A9e" in enregistrement.headers["location"]
-
-    depot = client.post(
-        "/liasse/depot",
-        data={
-            "year": "2026",
-            "modele": "normal",
-            "jour": "2026-04-01",
-            "accuse_le": "2026-04-09",
-            "motif_rejet": "",
-        },
-        follow_redirects=False,
-    )
-    assert depot.status_code == 303, depot.text
-    assert "D%C3%A9p%C3%B4t" in depot.headers["location"]
-
-    page = client.get("/liasse?year=2026&modele=normal")
-    assert "Acceptée par la DGI" in page.text
-    assert "LIASSE_1234567_2026.xml" in page.text
+    assert "consultation provisoire" in page.text
+    assert "Impôt simulé" in page.text
+    assert "Non validé" in page.text
+    assert 'action="/liasse/enregistrer"' not in page.text
+    assert 'action="/liasse/depot"' not in page.text
+    for url in ("/etats/liasse.xml", "/etats/liasse-efi.csv"):
+        r = client.get(url + "?year=2026&modele=normal", follow_redirects=False)
+        assert r.status_code == 303
+        assert "LAC-FISCAL-QUARANTINE" in unquote(r.headers["location"])
+    r = client.post("/liasse/enregistrer", data={"year":"2026", "modele":"normal", "mode_depot":"EDI", "avec_xml":"1"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert "LAC-FISCAL-QUARANTINE" in unquote(r.headers["location"])
 
     # 4. Registre de l'exercice sans liasse : message explicite
     page_2019 = client.get("/liasse?year=2019&modele=normal")
@@ -632,13 +605,19 @@ def test_interface_depot_greffe(client, db, ctx, tmp_path, monkeypatch):
     from app.core.config import settings
     from app.db.seed import get_or_create_fiscal_year
 
+    from app.services import greffe as service_greffe
+    class Horloge(date):
+        @classmethod
+        def today(cls):
+            return cls(2027, 6, 15)
+    monkeypatch.setattr(service_greffe, "date", Horloge)
     monkeypatch.setattr(settings, "greffe_dir", tmp_path)
     from app.services.pdf_documents import pdf_pv_ag, pdf_rapport_gestion
 
     # Depuis le correctif P1 greffe (contenu bloquant), les pieces de test sont
     # des documents **reels** produits par l'application.
     pdf = pdf_pv_ag(
-        db, ctx["company"], 2026, date_ag=date(2026, 6, 10), date_limite=date(2027, 6, 30)
+        db, ctx["company"], 2026, date_ag=date(2027, 6, 10), date_limite=date(2027, 6, 30)
     )
     pdf_rapport = pdf_rapport_gestion(db, ctx["company"], 2026)
     connecter(client)
@@ -654,7 +633,7 @@ def test_interface_depot_greffe(client, db, ctx, tmp_path, monkeypatch):
         data={
             "exercice": "2026",
             "forme_juridique": "SARL",
-            "date_ag": "2026-06-10",
+            "date_ag": "2027-06-10",
             "montant_taxes": "350",
         },
         follow_redirects=False,
@@ -707,7 +686,7 @@ def test_interface_depot_greffe(client, db, ctx, tmp_path, monkeypatch):
     # gestion** et du **PV d'AG** (date d'AG fournie au formulaire).
     generation = client.post(
         f"/greffe/{depot_id}/pieces/generer",
-        data={"date_ag": "2026-06-10"},
+        data={"date_ag": "2027-06-10"},
         follow_redirects=False,
     )
     assert generation.status_code == 303
@@ -735,6 +714,22 @@ def test_interface_depot_greffe(client, db, ctx, tmp_path, monkeypatch):
     assert archive.status_code == 200, archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zip_dossier:
         assert "00_bordereau_recapitulatif.pdf" in zip_dossier.namelist()
+
+    # Traçabilité (loi 09-08) : l'assemblage journalise `GREFFE_ARCHIVE_BUILT`,
+    # et la route **commite** cette ligne. Le `rollback()` ci-dessous annule tout
+    # état non validé de la session partagée : si la route omettait le commit, la
+    # trace disparaîtrait ici (le téléchargement serait un accès non tracé).
+    from app.models.audit import AuditLog
+
+    societe_id = ctx["company"].id
+    db.rollback()
+    trace = (
+        db.query(AuditLog)
+        .filter_by(action="GREFFE_ARCHIVE_BUILT", entity_id=depot_id)
+        .one()
+    )
+    assert trace.entity == "GreffeDeposit"
+    assert trace.company_id == societe_id
 
     # Soumission au portail : tous les contrôles sont verts.
     transition = client.post(

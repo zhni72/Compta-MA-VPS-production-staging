@@ -103,20 +103,22 @@ def _cellule(valeur: object) -> str:
     return "" if valeur is None else str(valeur)
 
 
-def _ligne_total(colonnes: list, montant: object) -> list[str] | None:
+def _ligne_total(colonnes: list, montant: object, libelle: str = "Total") -> list[str] | None:
     """Ligne de total **alignee** sur les colonnes du tableau (derniere colonne).
 
     Le gabarit `ecran_lecture.html` itere les cellules de `tableau.total` : un
     total scalaire (defaut de recette P2 : `/etats/etic` en HTTP 500,
     « 'decimal.Decimal' object is not iterable ») doit donc etre converti en
     ligne de cellules — « Total » aligne sur l'avant-derniere colonne et le
-    montant dans la derniere.
+    montant dans la derniere. `libelle` permet de nommer le total (par exemple
+    « Total amortissements cumules » pour ne pas laisser croire qu'il additionne
+    un stock et un flux).
     """
     if montant is None:
         return None
     if len(colonnes) <= 2:
-        return ["Total", _cellule(montant)]
-    return [""] * (len(colonnes) - 2) + ["Total", _cellule(montant)]
+        return [libelle, _cellule(montant)]
+    return [""] * (len(colonnes) - 2) + [libelle, _cellule(montant)]
 
 
 
@@ -232,15 +234,25 @@ def page_etic(
     tableaux: list[dict] = []
     for note in etic.get("notes", []):
         colonnes = list(note.get("colonnes", []))
+        lignes_note = [
+            [_cellule(cellule) for cellule in ligne] for ligne in note.get("lignes", [])
+        ]
+        # Sous-totaux explicites (ETIC note 4) : un stock (amortissements cumules)
+        # et un flux (dotations de l'exercice) ne sont jamais additionnes.
+        for libelle_sous_total, montant_sous_total in note.get("sous_totaux") or []:
+            lignes_note.append(
+                [""] * max(0, len(colonnes) - 2)
+                + [libelle_sous_total, _cellule(montant_sous_total)]
+            )
         tableaux.append(
             {
                 "titre": f"Note {note.get('numero', '')} — {note.get('titre', '')}".strip(),
                 "colonnes": colonnes,
-                "lignes": [
-                    [_cellule(cellule) for cellule in ligne]
-                    for ligne in note.get("lignes", [])
-                ],
-                "total": _ligne_total(colonnes, note.get("total")),
+                "lignes": lignes_note,
+                "total": _ligne_total(
+                    colonnes, note.get("total"), note.get("total_libelle") or "Total"
+                ),
+                "commentaire": note.get("commentaire"),
                 "alignement": "right",
             }
         )
@@ -249,8 +261,11 @@ def page_etic(
             colonnes_mouv = list(mouvements.get("colonnes", []))
             tableaux.append(
                 {
+                    # « (suite) » : le numero de note reste unique, le tableau de
+                    # mouvements est un complement de la meme note.
                     "titre": (
                         f"Note {note.get('numero', '')} — "
+                        f"{note.get('titre', '')} (suite) : "
                         f"{mouvements.get('titre', '')}".strip()
                     ),
                     "colonnes": colonnes_mouv,
@@ -273,7 +288,9 @@ def page_etic(
             }
         )
     notes_bas = [f"{info} — {origine}" for info, origine in indisponibles] or [
-        "Toutes les informations requises par l'ETIC sont disponibles dans le dossier."
+        "Aucune information de la liste ETIC n'est signalee indisponible par les "
+        "modules du dossier ; ce constat porte sur la liste controlee, pas sur "
+        "une certification de completude."
     ]
     return _page(
         request,

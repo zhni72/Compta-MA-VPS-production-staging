@@ -9,7 +9,7 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/audit/export">⬇ Export CSV</a>
+    <a class="btn btn-primary" href="{{ export_url }}">⬇ Export CSV</a>
     {% if controle.integre %}
     <span class="badge badge-green">Piste d'audit intègre</span>
     {% else %}
@@ -102,6 +102,19 @@
       </select>
     </div>
     <div class="field">
+      <label for="entity">Objet</label>
+      <select id="entity" name="entity">
+        <option value="">Tous</option>
+        {% for objet in entites %}
+        <option value="{{ objet }}" {{ 'selected' if filtre.entity == objet }}>{{ objet }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="entity_id">Réf. objet</label>
+      <input type="number" id="entity_id" name="entity_id" min="1" step="1" value="{{ filtre.entity_id }}" placeholder="n°">
+    </div>
+    <div class="field">
       <label for="date_from">Du</label>
       <input type="date" id="date_from" name="date_from" value="{{ filtre.date_from }}">
     </div>
@@ -110,8 +123,16 @@
       <input type="date" id="date_to" name="date_to" value="{{ filtre.date_to }}">
     </div>
     <div class="field">
-      <label for="search">Recherche (détail)</label>
+      <label for="search">Recherche (action ou entité)</label>
       <input type="search" id="search" name="search" value="{{ filtre.search }}">
+    </div>
+    <div class="field">
+      <label for="par_page">Lignes par page</label>
+      <select id="par_page" name="par_page">
+        {% for taille in tailles_page %}
+        <option value="{{ taille }}" {{ 'selected' if pagination.par_page == taille }}>{{ taille }}</option>
+        {% endfor %}
+      </select>
     </div>
     <button type="submit" class="btn">Filtrer</button>
     <a class="btn" href="/audit">Réinitialiser</a>
@@ -126,25 +147,64 @@
         </tr>
       </thead>
       <tbody>
-        {% for entree in entrees %}
+        {% for ligne in lignes %}
         <tr>
-          <td>{{ entree.created_at.strftime('%d/%m/%Y %H:%M:%S') if entree.created_at else '—' }}</td>
-          <td>{{ entree.user_id or '—' }}</td>
-          <td><strong>{{ entree.action }}</strong></td>
-          <td>{{ entree.entity }}</td>
-          <td class="code">{{ entree.entity_id or '—' }}</td>
-          <td style="font-size:12px">{{ entree.payload_json or '—' }}</td>
-          <td class="code">{{ entree.ip_address or '—' }}</td>
+          <td>{{ ligne.horodatage.strftime('%d/%m/%Y %H:%M:%S') if ligne.horodatage else '—' }}</td>
+          <td>{{ ligne.utilisateur }}</td>
+          <td><strong>{{ ligne.action }}</strong></td>
+          <td>{{ ligne.entite }}</td>
+          <td class="code">{{ ligne.entite_id or '—' }}</td>
+          <td style="font-size:12px">
+            {% if ligne.detail %}
+            <details>
+              <summary>Détail technique</summary>
+              <pre style="margin:6px 0 0; white-space:pre-wrap; word-break:break-word">{{ ligne.detail }}</pre>
+            </details>
+            {% else %}—{% endif %}
+          </td>
+          <td class="code">{{ ligne.ip or '—' }}</td>
         </tr>
         {% else %}
         <tr><td colspan="7" class="empty">Aucune entrée pour ces critères.</td></tr>
         {% endfor %}
       </tbody>
     </table>
+    <div class="pagination">
+      <span class="pagination-info">
+        {% if pagination.total %}
+        Entrées {{ pagination.debut }} à {{ pagination.fin }} sur {{ pagination.total }}
+        {% else %}
+        0 entrée
+        {% endif %}
+        — page {{ pagination.page }} / {{ pagination.nb_pages }}
+      </span>
+      <nav class="pagination-links" aria-label="Pagination du journal d'audit">
+        {% if lien_precedente %}
+        <a class="btn btn-small" href="{{ lien_precedente }}" rel="prev">← Précédente</a>
+        {% else %}
+        <span class="btn btn-small disabled" aria-disabled="true">← Précédente</span>
+        {% endif %}
+        {% for lien in pages %}
+          {% if lien.numero is none %}
+          <span class="pagination-gap">…</span>
+          {% elif lien.actif %}
+          <span class="btn btn-small active" aria-current="page">{{ lien.numero }}</span>
+          {% else %}
+          <a class="btn btn-small" href="{{ lien.url }}">{{ lien.numero }}</a>
+          {% endif %}
+        {% endfor %}
+        {% if lien_suivante %}
+        <a class="btn btn-small" href="{{ lien_suivante }}" rel="next">Suivante →</a>
+        {% else %}
+        <span class="btn btn-small disabled" aria-disabled="true">Suivante →</span>
+        {% endif %}
+      </nav>
+    </div>
     <p class="field-help" style="padding:10px 14px">
       Journal <strong>append-only</strong> (aucune modification possible depuis l'interface) —
-      conservation 10 ans (CGI). L'export CSV <strong>masque les données personnelles</strong>
-      conformément à la loi 09-08 (CNDP).
+      conservation 10 ans (CGI). L'écran et l'export CSV <strong>masquent les données
+      personnelles</strong> conformément à la loi 09-08 (CNDP) ; les filtres de l'écran
+      s'appliquent à l'export (même périmètre, même ordre).
     </p>
   </div>
 </div>

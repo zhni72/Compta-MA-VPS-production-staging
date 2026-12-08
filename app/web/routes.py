@@ -2730,23 +2730,36 @@ def rebut_immobilisation(
 # ---------------------------------------------------------------------------
 # Audit & tracabilite (P1.6) : journal, piste fiable, rapprochement bancaire
 # ---------------------------------------------------------------------------
-@router.get("/audit", response_class=HTMLResponse)
-def page_audit(
-    request: Request,
-    action: str = Query(default=""),
-    entity: str = Query(default=""),
-    user_id: str = Query(default=""),
-    search: str = Query(default=""),
-    date_from: str = Query(default=""),
-    date_to: str = Query(default=""),
-    user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
-    db: Session = Depends(get_db),
-) -> HTMLResponse:
-    """Journal d'audit : filtres, export CSV et controle de la piste fiable."""
-    redirection = _societe_pdf(company)
-    if redirection is not None:
-        return redirection
+def _pages_audit(page: int, nb_pages: int, rayon: int = 2) -> list[int | None]:
+    """Numeros de page a afficher (fenetre autour de la page courante).
+
+    ``None`` marque une ellipse : le journal peut compter des milliers de pages,
+    la barre de pagination reste lisible et cliquable.
+    """
+    if nb_pages <= 7:
+        return list(range(1, nb_pages + 1))
+    vus: list[int | None] = [1]
+    debut = max(2, page - rayon)
+    fin = min(nb_pages - 1, page + rayon)
+    if debut > 2:
+        vus.append(None)
+    vus.extend(range(debut, fin + 1))
+    if fin < nb_pages - 1:
+        vus.append(None)
+    vus.append(nb_pages)
+    return vus
+
+
+def _lien_journal(criteres: dict, page: int, par_page: int) -> str:
+    """URL de l'ecran du journal pour une page donnee (memes filtres)."""
+    parametres = {cle: valeur for cle, valeur in criteres.items() if valeur}
+    parametres["page"] = page
+    parametres["par_page"] = par_page
+    return f"/audit?{urlencode(parametres)}"
+
+
+def _criteres_journal(company_id: int, **valeurs: str) -> dict:
+    """Criteres de filtrage du journal, valides une fois pour l'ecran et l'export."""
 
     def _jour(valeur: str) -> date | None:
         try:
@@ -2754,17 +2767,101 @@ def page_audit(
         except ValueError:
             return None
 
-    entrees = piste.journal_audit(
-        db,
-        company_id=company.id,
-        action=action or None,
-        entity=entity or None,
-        user_id=int(user_id) if user_id.isdigit() else None,
-        search=search or None,
-        date_from=_jour(date_from),
-        date_to=_jour(date_to),
-        limit=300,
+    return {
+        "company_id": company_id,
+        "action": valeurs.get("action") or None,
+        "entity": valeurs.get("entity") or None,
+        "entity_id": (
+            int(valeurs["entity_id"]) if (valeurs.get("entity_id") or "").isdigit() else None
+        ),
+        "user_id": (
+            int(valeurs["user_id"]) if (valeurs.get("user_id") or "").isdigit() else None
+        ),
+        "search": valeurs.get("search") or None,
+        "date_from": _jour(valeurs.get("date_from") or ""),
+        "date_to": _jour(valeurs.get("date_to") or ""),
+    }
+
+
+@router.get("/audit", response_class=HTMLResponse)
+def page_audit(
+    request: Request,
+    action: str = Query(default=""),
+    entity: str = Query(default=""),
+    entity_id: str = Query(default=""),
+    user_id: str = Query(default=""),
+    search: str = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    par_page: int = Query(default=piste.PAGE_JOURNAL_DEFAUT),
+    user: User = Depends(get_web_user),
+    company: Company | None = Depends(get_web_company),
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """Journal d'audit : filtres, pagination serveur, export CSV, piste fiable.
+
+    Les criteres de l'ecran (periode, acteur, action, objet, dossier) sont
+    **exactement** ceux du comptage et de l'export : ce qui est affiche est ce qui
+    est compte, ce qui est exporte est ce qui est filtre. Le dossier reste celui
+    de la session (habilitations existantes), jamais un dossier arbitraire.
+    """
+    redirection = _societe_pdf(company)
+    if redirection is not None:
+        return redirection
+    criteres = _criteres_journal(
+        company.id,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        user_id=user_id,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
     )
+    pagination = piste.page_journal(db, page=page, par_page=par_page, **criteres)
+
+    libelles = dict(piste.utilisateurs_journal(db, company.id))
+    lignes = [
+        {
+            "id": entree.id,
+            "horodatage": entree.created_at,
+            "utilisateur": (
+                libelles.get(entree.user_id)
+                or (f"utilisateur #{entree.user_id}" if entree.user_id else "système")
+            ),
+            "action": entree.action,
+            "entite": entree.entity,
+            "entite_id": entree.entity_id,
+            # Minimisation loi 09-08 : l'ecran masque exactement comme l'export.
+            "detail": piste.anonymiser_payload(entree.payload_json),
+            "ip": piste.MASQUE if entree.ip_address else None,
+        }
+        for entree in pagination["lignes"]
+    ]
+    filtre = {
+        "action": action,
+        "entity": entity,
+        "entity_id": entity_id,
+        "user_id": user_id,
+        "search": search,
+        "date_from": date_from,
+        "date_to": date_to,
+    }
+    actifs = {cle: valeur for cle, valeur in criteres.items() if valeur and cle != "company_id"}
+    export_url = "/audit/export" + (f"?{urlencode(actifs)}" if actifs else "")
+    pages = [
+        {
+            "numero": numero,
+            "url": (
+                None
+                if numero is None
+                else _lien_journal(criteres, numero, pagination["par_page"])
+            ),
+            "actif": numero == pagination["page"],
+        }
+        for numero in _pages_audit(pagination["page"], pagination["nb_pages"])
+    ]
     return render(
         request,
         "audit_journal.html",
@@ -2772,38 +2869,71 @@ def page_audit(
         company=company,
         title="Journal d'audit",
         active="audit",
-        entrees=entrees,
+        lignes=lignes,
+        pagination=pagination,
+        pages=pages,
+        tailles_page=piste.PAGES_JOURNAL,
+        lien_precedente=(
+            _lien_journal(criteres, pagination["precedente"], pagination["par_page"])
+            if pagination["precedente"]
+            else None
+        ),
+        lien_suivante=(
+            _lien_journal(criteres, pagination["suivante"], pagination["par_page"])
+            if pagination["suivante"]
+            else None
+        ),
+        export_url=export_url,
         actions=piste.actions_journal(db, company.id),
         utilisateurs=piste.utilisateurs_journal(db, company.id),
-        filtre={
-            "action": action,
-            "entity": entity,
-            "user_id": user_id,
-            "search": search,
-            "date_from": date_from,
-            "date_to": date_to,
-        },
+        entites=piste.entites_journal(db, company.id),
+        filtre=filtre,
         controle=piste.verifier_chainage(db, company.id),
         alertes=banking.alertes_ecarts_anciens(db, company.id),
-        nb_entrees=len(entrees),
+        nb_entrees=pagination["total"],
     )
 
 
 @router.get("/audit/export")
 def exporter_journal(
+    action: str = Query(default=""),
+    entity: str = Query(default=""),
+    entity_id: str = Query(default=""),
+    user_id: str = Query(default=""),
+    search: str = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Export CSV du journal d'audit (donnees personnelles masquees — loi 09-08)."""
+    """Export CSV du journal d'audit (donnees personnelles masquees — loi 09-08).
+
+    L'export reprend **les filtres de l'ecran** : le fichier contient exactement le
+    perimetre affiche, dans le meme ordre, et non tout le journal. Le masquage des
+    donnees personnelles n'est pas desactivable depuis le web.
+    """
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    contenu = piste.export_journal_csv(db, company_id=company.id)
+    contenu = piste.export_journal_csv(
+        db,
+        **_criteres_journal(
+            company.id,
+            action=action,
+            entity=entity,
+            entity_id=entity_id,
+            user_id=user_id,
+            search=search,
+            date_from=date_from,
+            date_to=date_to,
+        ),
+    )
+    nom = f"journal_audit_{date.today().isoformat()}.csv"
     return Response(
         content=contenu.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="journal_audit.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{nom}"'},
     )
 
 
@@ -3703,7 +3833,15 @@ def telecharger_dossier_greffe_web(
         return erreur
     try:
         archive = depot_greffe.assembler_dossier(db, company, depot)
+        # L'assemblage journalise `GREFFE_ARCHIVE_BUILT` (piste d'audit fiable,
+        # loi 09-08) ; `get_db` ne commite jamais : sans ce commit explicite, la
+        # trace serait perdue au `close()` de la session et le telechargement
+        # d'archive resterait un evenement non trace. Aucune donnee metier n'est
+        # ecrite par cette route : seule la ligne d'audit (append-only) est
+        # persistee, le dossier de depot reste inchange.
+        db.commit()
     except (depot_greffe.GreffeError, ValueError) as exc:
+        db.rollback()
         return redirect_to("/greffe", f"Erreur : {exc}", "error")
     return Response(
         content=archive,

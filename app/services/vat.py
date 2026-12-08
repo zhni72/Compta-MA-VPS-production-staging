@@ -434,7 +434,7 @@ def coherence_ventilation_tva(
 ) -> dict:
     """Ecart entre ventilation par taux (factures) et declaration (grand livre).
 
-    La declaration opposable reste celle du **grand livre** : la ventilation par
+    La lecture comptable est celle du **grand livre** : la ventilation par
     taux n'est qu'une lecture de detail des factures validees. Toute difference
     est restituee ligne a ligne (`ecarts`) avec un message explicite, afin qu'un
     ecart ne puisse plus etre confondu avec une absence de TVA.
@@ -466,15 +466,14 @@ def coherence_ventilation_tva(
         )
         message = (
             "Ventilation par taux incomplete : " + details + ". "
-            "Ces montants proviennent d'ecritures sans facture validee "
-            "(saisie manuelle, encaissement, OD, a-nouveaux). La declaration "
-            "reste celle du grand livre ; la ventilation par taux ne peut pas "
-            "en tenir lieu."
+            "Ecarts a rapprocher : ecritures manuelles, immobilisations, reglements, "
+            "OD ou autres origines. Les totaux du grand livre ne prouvent pas "
+            "l'exigibilite ni le droit a deduction fiscal."
         )
     else:
         message = (
-            "Ventilation par taux coherente avec le grand livre : toutes les "
-            "ecritures de TVA de la periode proviennent de factures validees."
+            "Ventilation par taux : totaux egaux au grand livre. Cette egalite "
+            "ne prouve ni l'origine de chaque ecriture ni la qualification fiscale."
         )
     return {
         "date_from": date_from,

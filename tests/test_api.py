@@ -538,59 +538,24 @@ def test_api_is_et_liasse(client, auth_headers, db, ctx):
     assert (cellule["code_edi"], cellule["valeur"]) == ("13400", "-100000.00")
     assert corps["reconciliation"]["conforme"] is True
 
-    # 2. EFI assisté (JSON + CSV)
+    assert corps["fiscal"]["calcul"]["fiscal_quarantine"] is True
+    assert any(c["code"] == "fiscal.quarantaine" and c["niveau"] == "bloquant" for c in corps["controles"])
+    # EFI JSON remains a consultation; file exports and final writes are refused.
     efi = client.get(API + "/liasse/2026/efi?modele=normal", headers=auth_headers)
     assert efi.status_code == 200, efi.text
     assert efi.json()["nb_lignes"] == 1
-    assert efi.json()["feuilles"][0]["onglet"] == "Tableau 1"
-    efi_csv = client.get(API + "/liasse/2026/efi.csv?modele=normal", headers=auth_headers)
-    assert efi_csv.status_code == 200
-    assert "13400" in efi_csv.text and "tableau_id" in efi_csv.text
-
-    # 3. Validation XSD réelle
-    validation = client.get(
-        API + "/liasse/2026/validation-xsd?modele=normal", headers=auth_headers
-    )
-    assert validation.status_code == 200, validation.text
-    assert validation.json()["validation"]["valide"] is True
-    assert validation.json()["bloquants"] == []
-
-    # 4. Fichier XML EDI (validé)
-    xml = client.get(API + "/liasse/2026/xml?modele=normal", headers=auth_headers)
-    assert xml.status_code == 200, xml.text
-    assert xml.headers["content-type"].startswith("application/xml")
-    assert 'filename="LIASSE_1234567_2026.xml"' in xml.headers["content-disposition"]
-    assert "<Liasse>" in xml.text
-    assert "<codeEdi>13400</codeEdi>" in xml.text
-    assert "<identifiantFiscal>1234567</identifiantFiscal>" in xml.text
-
-    # 5. Enregistrement de la liasse (déclaration brouillon avec fichier EDI)
-    depot = client.post(
-        API + "/liasse/2026/enregistrer",
-        headers=auth_headers,
-        json={"modele": "normal", "mode_depot": "EDI", "avec_xml": True},
-    )
-    assert depot.status_code == 201, depot.text
-    declaration = depot.json()
-    assert declaration["type"] == "LIASSE"
-    assert declaration["periode"] == "2026"
-    assert declaration["statut"] == "brouillon"
-    assert declaration["nb_lignes"] == 1
-    assert len(declaration["fichier_hash"]) == 64
-    assert "conforme au schéma XSD" in declaration["notes"]
-
-    # 6. Accusé de réception puis registre
-    accuse = client.post(
-        API + "/liasse/2026/depot",
-        headers=auth_headers,
-        json={"jour": "2026-04-01", "accuse_le": "2026-04-09"},
-    )
-    assert accuse.status_code == 200, accuse.text
-    assert accuse.json()["statut"] == "acceptee"
-    assert accuse.json()["accuse_le"] == "2026-04-09"
+    for suffix in ("efi.csv", "validation-xsd", "xml"):
+        r = client.get(API + f"/liasse/2026/{suffix}?modele=normal", headers=auth_headers)
+        assert r.status_code in (400, 422), r.text
+        assert "LAC-FISCAL-QUARANTINE" in r.text
+    for avec_xml in (True, False):
+        r = client.post(API + "/liasse/2026/enregistrer", headers=auth_headers,
+                        json={"modele": "normal", "mode_depot": "EDI", "avec_xml": avec_xml})
+        assert r.status_code in (400, 422), r.text
+        assert "LAC-FISCAL-QUARANTINE" in r.text
     registre = client.get(API + "/liasse/declarations", headers=auth_headers)
     assert registre.status_code == 200
-    assert [ligne["periode"] for ligne in registre.json()] == ["2026"]
+    assert not [ligne for ligne in registre.json() if ligne["periode"] == "2026"]
 
 
 def test_api_liasse_refusee_sans_exercice_clos(client, auth_headers, db, ctx):
@@ -607,7 +572,7 @@ def test_api_liasse_refusee_sans_exercice_clos(client, auth_headers, db, ctx):
 
     xml = client.get(API + "/liasse/2026/xml?modele=normal", headers=auth_headers)
     assert xml.status_code in (400, 422)
-    assert "refus" in xml.json()["detail"].lower()
+    assert "LAC-FISCAL-QUARANTINE" in xml.json()["detail"]
 
     depot_sans_liasse = client.post(
         API + "/liasse/2026/depot", headers=auth_headers, json={"jour": "2026-04-01"}
@@ -732,11 +697,17 @@ def test_api_greffe_depot_pieces_paiement_et_certificat(
     from app.core.config import settings
     from app.services.pdf_documents import pdf_pv_ag, pdf_rapport_gestion
 
+    from app.services import greffe as service_greffe
+    class Horloge(date):
+        @classmethod
+        def today(cls):
+            return cls(2027, 6, 15)
+    monkeypatch.setattr(service_greffe, "date", Horloge)
     monkeypatch.setattr(settings, "greffe_dir", tmp_path)  # aucune écriture au dépôt
     # Depuis le correctif P1 greffe, un PDF vide est refusé : les pièces de test
     # sont des documents **réels** produits par l'application.
     pdf = pdf_pv_ag(
-        db, ctx["company"], 2026, date_ag=date(2026, 6, 10), date_limite=date(2027, 6, 30)
+        db, ctx["company"], 2026, date_ag=date(2027, 6, 10), date_limite=date(2027, 6, 30)
     )
     pdf_rapport = pdf_rapport_gestion(db, ctx["company"], 2026)
 
@@ -759,7 +730,7 @@ def test_api_greffe_depot_pieces_paiement_et_certificat(
         json={
             "exercice": 2026,
             "forme_juridique": "SARL",
-            "date_ag": "2026-06-10",
+            "date_ag": "2027-06-10",
             "montant_taxes": "350",
             "notes": "dépôt API",
         },
@@ -858,7 +829,7 @@ def test_api_greffe_depot_pieces_paiement_et_certificat(
     )
     assert approbation.status_code == 200, approbation.text
     limite = date.fromisoformat(approbation.json()["date_limite_paiement"])
-    assert limite == date.today() + timedelta(days=3)
+    assert limite == date(2027, 6, 15) + timedelta(days=3)
 
     alertes = client.get(API + "/greffe/alertes", headers=auth_headers)
     assert alertes.status_code == 200

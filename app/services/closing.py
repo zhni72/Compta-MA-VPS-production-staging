@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import log_action
 from app.core.rates_ma import money
-from app.models import Company, Entry, EntryLine, FiscalYear, Journal, PeriodLock
+from app.models import Company, Entry, EntryLine, FiscalYear, Journal, PeriodLock, ENTRY_STATUS_VALIDATED
 from app.services.accounting import (
     AccountingError,
     create_entry,
@@ -505,9 +505,10 @@ ETATS_ANOUVEAUX_EXPLICATIONS = {
         "avant toute cloture."
     ),
     ETAT_ANOUVEAUX_ABSENTE: (
-        "L'exercice precedent est clos mais aucune ecriture d'ouverture n'a ete "
-        "generee : les soldes de classes 1 a 5 ne sont pas reportes. Generez les "
-        "a-nouveaux depuis Exercices (action tracee)."
+        "Aucune ecriture d'ouverture n'a ete generee pour cet exercice alors "
+        "qu'un passe comptable existe (exercice precedent clos, ou mouvements "
+        "anterieurs enregistres) : les soldes de classes 1 a 5 ne sont pas "
+        "reportes. Generez les a-nouveaux depuis Exercices (action tracee)."
     ),
     ETAT_ANOUVEAUX_EN_ATTENTE: (
         "L'exercice precedent n'est pas encore clos : les a-nouveaux ne peuvent "
@@ -550,8 +551,24 @@ def etat_a_nouveaux(db: Session, company: Company, year: int) -> dict:
             else ETAT_ANOUVEAUX_DESEQUILIBREE
         )
     elif premier is None or year <= premier:
-        # Aucun exercice anterieur dans le dossier : rien a reporter.
-        code = ETAT_ANOUVEAUX_NON_APPLICABLE
+        # Aucun exercice anterieur dans le dossier — mais « non applicable » ne
+        # peut etre affirme que si **aucun mouvement anterieur a l'exercice**
+        # n'existe : un dossier repris en cours de vie (soldes d'ouverture
+        # importes, ecritures d'une periode anterieure non materialisee par une
+        # ligne `fiscal_years`) rend un report concevable, donc un controle
+        # necessaire. L'affirmation reste ainsi demontrable.
+        mouvements_anterieurs = db.execute(
+            select(func.count(Entry.id)).where(
+                Entry.company_id == company.id,
+                Entry.entry_date < date(year, 1, 1),
+                Entry.status == ENTRY_STATUS_VALIDATED,
+            )
+        ).scalar_one()
+        code = (
+            ETAT_ANOUVEAUX_NON_APPLICABLE
+            if not mouvements_anterieurs
+            else ETAT_ANOUVEAUX_ABSENTE
+        )
     elif precedent is not None and precedent.status == "open":
         code = ETAT_ANOUVEAUX_EN_ATTENTE
     else:

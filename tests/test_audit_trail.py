@@ -313,7 +313,7 @@ def test_journal_audit_filtres_et_valeurs_distinctes(db, ctx, dossier_2026):
     )
     assert len(par_date) == len(toutes)
     par_recherche = audit.journal_audit(
-        db, company_id=ctx["company"].id, search="valeur de controle"
+        db, company_id=ctx["company"].id, search="TEST_ACTION"
     )
     assert len(par_recherche) == 1
 
@@ -343,11 +343,11 @@ def test_export_csv_du_journal_anonymise_les_donnees_personnelles(db, ctx, dossi
     assert "Karim Benali" not in export  # donnees personnelles masquees
     assert audit.MASQUE in export
     assert ";" in export.splitlines()[0]
-    # Export en clair possible mais explicite (usage interne controle).
+    # Le parametre historique ne permet plus un export en clair.
     brut = audit.export_journal_csv(
         db, company_id=ctx["company"].id, anonymiser=False
     )
-    assert "Karim Benali" in brut
+    assert "Karim Benali" not in brut and audit.MASQUE in brut
 
 
 def test_piste_ecriture_remonte_a_la_piece(db, ctx):

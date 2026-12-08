@@ -55,6 +55,9 @@
       </tfoot>
       {% endif %}
     </table>
+    {% if tableau.commentaire %}
+    <p class="hint" style="margin:8px 0 0">{{ tableau.commentaire }}</p>
+    {% endif %}
   </div>
 </div>
 {% endfor %}
