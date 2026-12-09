@@ -488,8 +488,10 @@ def piste_ecriture(db: Session, entry: Entry) -> dict:
     }
     if entry.source == "invoice":
         facture = db.get(Invoice, entry.source_id)
-        if facture is not None:
+        if facture is not None and facture.company_id == entry.company_id:
             tiers = db.get(ThirdParty, facture.partner_id)
+            if tiers is not None and tiers.company_id != entry.company_id:
+                tiers = None
             piece = {
                 "type": "Facture",
                 "reference": facture.number or f"brouillon-{facture.id}",
@@ -500,7 +502,7 @@ def piste_ecriture(db: Session, entry: Entry) -> dict:
             }
     elif entry.source == "payment":
         reglement = db.get(Payment, entry.source_id)
-        if reglement is not None:
+        if reglement is not None and reglement.company_id == entry.company_id:
             piece = {
                 "type": "Reglement",
                 "reference": f"RGT{reglement.id}",
@@ -511,7 +513,7 @@ def piste_ecriture(db: Session, entry: Entry) -> dict:
             }
     elif entry.source.startswith("asset"):
         actif = db.get(Asset, entry.source_id)
-        if actif is not None:
+        if actif is not None and actif.company_id == entry.company_id:
             piece = {
                 "type": "Fiche d'immobilisation",
                 "reference": actif.code,
@@ -545,11 +547,11 @@ def piste_ecriture(db: Session, entry: Entry) -> dict:
     }
 
 
-def ecritures_de_la_piece(db: Session, *, source: str, source_id: int) -> list[dict]:
+def ecritures_de_la_piece(db: Session, *, company_id: int, source: str, source_id: int) -> list[dict]:
     """Navigation inverse : toutes les ecritures produites par une piece."""
     ecritures = db.execute(
         select(Entry)
-        .where(Entry.source == source, Entry.source_id == source_id)
+        .where(Entry.company_id == company_id, Entry.source == source, Entry.source_id == source_id)
         .order_by(Entry.id)
     ).scalars()
     return [

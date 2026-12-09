@@ -75,6 +75,11 @@ def is_privileged(user: User) -> bool:
     return bool(user.is_superadmin or user.role_codes.intersection(PRIVILEGED_ROLES))
 
 
+def mfa_required_for(user: User) -> bool:
+    """Politique MFA distincte de la notion de privilège et de l'inactivité."""
+    return settings.mfa_required_all or (settings.mfa_required_privileged and is_privileged(user))
+
+
 def mfa_enrolled(db: Session, user_id: int) -> bool:
     """Enrôlement TOTP confirmé présent."""
     row = db.get(UserTotp, user_id)
@@ -212,15 +217,13 @@ def validate_session(db: Session, payload: dict) -> tuple[User, UserSession]:
         db.commit()
         raise SessionIdleTimeout("Session expirée par inactivité : reconnectez-vous.")
     if (
-        settings.mfa_required_privileged
-        and is_privileged(user)
+        mfa_required_for(user)
         and mfa_enrolled(db, user.id)
         and not row.mfa_passed
     ):
         raise MfaRequired("Validation MFA requise pour ce compte.")
     if (
-        settings.mfa_required_privileged
-        and is_privileged(user)
+        mfa_required_for(user)
         and not mfa_enrolled(db, user.id)
     ):
         raise MustEnrollMfa("Enrôlement MFA requis : configurez votre second facteur.")

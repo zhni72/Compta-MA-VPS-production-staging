@@ -49,6 +49,7 @@ from app.web.deps import (
     NotAuthorized,
     csrf_public_valide,
     csrf_token_public,
+    exiger_action,
     get_web_company,
     get_web_user,
     render,
@@ -289,6 +290,11 @@ def confirmer_email(
                          message=str(exc))
         reponse.status_code = 400
         return reponse
+    if not effectue and demande.status == "expiree":
+        log_action(db, action="ACCOUNT_REQUEST_DUPLICATE", entity="AccountRequest",
+                   entity_id=demande.id, ip_address=get_client_ip(request))
+        db.commit()
+        return render(request, "demande_recue.html", title="Demande déjà traitée", redondante=True)
     if not effectue:
         # Rejeu : aucun effet, donc aucun e-mail (ni demandeur, ni admin).
         return render(request, "demande_recue.html", title="E-mail vérifié", verifiee=True)
@@ -371,7 +377,7 @@ def accepter_invitation(
     db.commit()
     _chasse_postale(db)
     logger.info("comptes.activation user_id=%s demande=%s", user.id, demande.id)
-    return _rediriger("/connexion", "Compte activé : connectez-vous.", "success")
+    return _rediriger("/connexion?activation=true", "Compte activé : connectez-vous.", "success")
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +521,7 @@ def _exiger_admin(user: User) -> None:
     require_role(user, "ADMIN")
 
 
-@router.get("/admin/demandes", response_class=HTMLResponse)
+@router.get("/admin/demandes", response_class=HTMLResponse, dependencies=[Depends(exiger_action("admin"))])
 def page_demandes(
     request: Request,
     statut: str = Query(""),
@@ -552,10 +558,11 @@ def page_demandes(
         title="Demandes d'accès", active="utilisateurs", demandes=demandes,
         dossiers=dossiers, roles=roles, statut=statut, kind=kind,
         recherche=recherche, dossiers_autorises=autorises is not None,
+        kind_labels=KIND_LABELS, statut_labels=DEMANDE_STATUT_LABELS,
     )
 
 
-@router.post("/admin/demandes/{demande_id}/valider")
+@router.post("/admin/demandes/{demande_id}/valider", dependencies=[Depends(exiger_action("admin"))])
 def valider_demande_route(
     request: Request,
     demande_id: int,
@@ -589,7 +596,7 @@ def valider_demande_route(
     return _rediriger("/admin/demandes", f"Invitation envoyée à {demande.email}.", "success")
 
 
-@router.post("/admin/demandes/{demande_id}/refuser")
+@router.post("/admin/demandes/{demande_id}/refuser", dependencies=[Depends(exiger_action("admin"))])
 def refuser_demande_route(
     request: Request,
     demande_id: int,

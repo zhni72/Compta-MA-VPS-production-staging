@@ -20,11 +20,11 @@
     <a class="btn" href="/factures/{{ facture.id }}/impression" target="_blank">Aperçu avant impression</a>
     <a class="btn" href="/factures/{{ facture.id }}/pdf?duplicata=1">⬇ Duplicata</a>
     {% if facture.status == 'draft' %}
-    <form method="post" action="/factures/{{ facture.id }}/valider" style="display:inline"
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/factures/{{ facture.id }}/valider" style="display:inline"
           onsubmit="return confirm('Valider la facture ? Un numéro définitif sera attribué et l''écriture comptable sera générée.');">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-success">Valider et comptabiliser</button>
-    </form>
+    </form>{% endif %}
     {% endif %}
   </div>
 </div>
@@ -151,7 +151,7 @@
     <header><span>Actions</span></header>
     <div class="body">
       {% if facture.status in ('validated', 'partially_paid') %}
-      <form method="post" action="/factures/{{ facture.id }}/regler">
+      {% if can_web_action(user, "payment") %}<form method="post" action="/factures/{{ facture.id }}/regler">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-grid cols-2">
           <div>
@@ -183,7 +183,7 @@
         <div style="margin-top:12px">
           <button type="submit" class="btn btn-primary">Enregistrer le règlement</button>
         </div>
-      </form>
+      </form>{% endif %}
       {% elif facture.status == 'draft' %}
       <p class="field-help" style="margin:0">
         Validez d'abord la facture pour pouvoir enregistrer des règlements.
@@ -196,7 +196,7 @@
 
       {% if facture.status != 'cancelled' and facture.paid_amount == 0 %}
       <hr style="margin:16px 0; border:none; border-top:1px solid var(--border)">
-      <form method="post" action="/factures/{{ facture.id }}/annuler"
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/factures/{{ facture.id }}/annuler"
             onsubmit="return confirm('Annuler ce document ? Une contre-écriture sera générée et le numéro restera consommé.');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label for="reason" class="required">Motif d'annulation</label>
@@ -205,7 +205,7 @@
         <div style="margin-top:10px">
           <button type="submit" class="btn btn-danger">Annuler la facture</button>
         </div>
-      </form>
+      </form>{% endif %}
       {% endif %}
     </div>
   </div>

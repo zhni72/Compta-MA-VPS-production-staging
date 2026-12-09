@@ -92,7 +92,7 @@ def invitation(prenom: str, token: str, role_label: str) -> tuple[str, str, str]
     html = _html("Votre invitation d'accès",
                  f"<p>Bonjour {_e(prenom)},</p><p>Votre demande est approuvée "
                  f"(profil : {_e(role_label)}). Définissez votre mot de passe (15 caractères "
-                 f"minimum)&nbsp;:</p><p><a style='{_BOUTON}' href='{_e(lien)}'>Activer mon compte</a></p>")
+                 f"minimum). Ce lien est valable 24 heures.&nbsp;</p><p><a style='{_BOUTON}' href='{_e(lien)}'>Activer mon compte</a></p>")
     return objet, texte, html
 
 
@@ -182,14 +182,17 @@ def notification_administrative(
     du demandeur (nom, e-mail, téléphone, motif) ne transite par ce message.
     """
     lien = public_url("/admin/demandes")
-    objet = "LACOMPTA — Demande d'accès à examiner"
+    activation = statut == "Compte activé"
+    titre = "Compte activé" if activation else "Demande d'accès à examiner"
+    introduction = "Un compte a été activé." if activation else "Une demande d'accès vérifiée attend votre validation."
+    objet = "LACOMPTA — " + titre
     texte = (
-        f"Une demande d'accès a évolué.\n\nRéférence : {reference}\n"
+        f"{introduction}\n\nRéférence : {reference}\n"
         f"Parcours : {parcours}\nStatut : {statut}\n\n"
         f"Administration (authentification requise) : {lien}{_PIED_TEXTE}"
     )
-    html = _html("Demande d'accès à examiner",
-                 f"<p>Une demande d'accès a évolué.</p>"
+    html = _html(titre,
+                 f"<p>{_e(introduction)}</p>"
                  f"<p>Référence&nbsp;: {_e(reference)}<br>"
                  f"Parcours&nbsp;: {_e(parcours)}<br>Statut&nbsp;: {_e(statut)}</p>"
                  f"<p><a style='{_BOUTON}' href='{_e(lien)}'>Ouvrir l'administration</a></p>"

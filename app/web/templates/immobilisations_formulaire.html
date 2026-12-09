@@ -17,7 +17,7 @@
 <div class="card">
   <header><span>Acquisition (CGNC — actif immobilisé)</span></header>
   <div class="body">
-    <form method="post" action="/immobilisations/nouvelle">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/immobilisations/nouvelle">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-2">
         <div class="field">
@@ -128,7 +128,7 @@
         <button type="submit" class="btn btn-primary">Enregistrer la fiche</button>
         <a class="btn" href="/immobilisations">Annuler</a>
       </div>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 {% endblock %}

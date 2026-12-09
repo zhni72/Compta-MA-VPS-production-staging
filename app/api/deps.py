@@ -10,6 +10,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.access_policy import has_roles
 from app.core.config import settings
 from app.core.security import decode_token
 from app.db.session import get_db
@@ -153,7 +154,7 @@ def require_roles(*codes: str) -> Callable[[User], User]:
     """Controle d'acces par role (RBAC)."""
 
     def dependency(user: User = Depends(get_current_user)) -> User:
-        if user.is_superadmin or user.role_codes.intersection(codes):
+        if has_roles(user, *codes):
             return user
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -142,6 +142,7 @@ class Settings(BaseSettings):
     demo_session_minutes: int = 120  # expiration ABSOLUE des sessions DEMO
     privileged_idle_minutes: int = 15  # expiration par INACTIVITÉ (privilégiés)
     mfa_required_privileged: bool = True  # TOTP obligatoire (ADMIN/SUPERADMIN/EXPERT)
+    mfa_required_all: bool = False  # Activation explicite par environnement (transition contrôlée).
     # Parcours public LIVE (demande de compte client) : préparé mais DÉSACTIVÉ
     # par défaut. DEMO dispose de son propre parcours (toujours actif en démo).
     live_signup_enabled: bool = False
@@ -283,7 +284,7 @@ class Settings(BaseSettings):
                 f"SECRET_KEY doit comporter au moins {MIN_SECRET_KEY_LENGTH} "
                 "caracteres."
             )
-        if self.mfa_required_privileged and not self.mfa_encryption_key:
+        if (self.mfa_required_all or self.mfa_required_privileged) and not self.mfa_encryption_key:
             problemes.append(
                 "MFA_ENCRYPTION_KEY est requise (chiffrement des secrets TOTP, "
                 "clé distincte de SECRET_KEY, hors dépôt)."
@@ -322,7 +323,7 @@ class Settings(BaseSettings):
         if not self.is_demo:
             return self
         problemes: list[str] = []
-        if self.mfa_required_privileged and not self.mfa_encryption_key:
+        if (self.mfa_required_all or self.mfa_required_privileged) and not self.mfa_encryption_key:
             problemes.append(
                 "MFA_ENCRYPTION_KEY est requise sur DEMO (TOTP obligatoire)."
             )

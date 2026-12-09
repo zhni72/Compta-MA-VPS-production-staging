@@ -385,7 +385,7 @@ def test_piste_ecriture_remonte_a_la_piece(db, ctx):
     assert piste["scellee"] is True
     assert piste["immuable"] is True
 
-    chaine = audit.ecritures_de_la_piece(db, source="invoice", source_id=facture.id)
+    chaine = audit.ecritures_de_la_piece(db, company_id=ctx["company"].id, source="invoice", source_id=facture.id)
     assert [ligne["entry_id"] for ligne in chaine] == [ecriture.id]
     assert chaine[0]["empreinte"] == ecriture.entry_hash
 

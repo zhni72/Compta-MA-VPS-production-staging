@@ -11,7 +11,7 @@
   <div class="actions"><a class="btn" href="/ecritures">Annuler</a></div>
 </div>
 
-<form method="post" action="/ecritures/nouvelle" id="form-ecriture">
+{% if can_web_action(user, "accounting") %}<form method="post" action="/ecritures/nouvelle" id="form-ecriture">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="card">
     <header><span>En-tête de l'écriture</span></header>
@@ -88,7 +88,7 @@
       <a class="btn" href="/ecritures">Annuler</a>
     </div>
   </div>
-</form>
+</form>{% endif %}
 
 <template id="modele-ligne">
   <tr>

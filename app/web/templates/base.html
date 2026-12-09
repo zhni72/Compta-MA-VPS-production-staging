@@ -126,7 +126,7 @@
     <div class="group-items" id="nav-parametres">
       <a href="/parametres/societe" class="{{ 'active' if active == 'societe' }}"><span class="ico">⚙</span>Société</a>
       <a href="/parametres/journaux" class="{{ 'active' if active == 'journaux' }}"><span class="ico">📓</span>Journaux</a>
-      <a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}"><span class="ico">🔑</span>Utilisateurs &amp; rôles</a>
+      {% if can_web_action(user, "admin") %}<a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}"><span class="ico">🔑</span>Utilisateurs &amp; rôles</a>{% endif %}
       <a href="/parametres/referentiels" class="{{ 'active' if active == 'referentiels' }}"><span class="ico">📐</span>Référentiels fiscaux</a>
       {% if docs_enabled %}<a href="/docs" target="_blank"><span class="ico">🔗</span>API technique (avancé)</a>{% endif %}
     </div>

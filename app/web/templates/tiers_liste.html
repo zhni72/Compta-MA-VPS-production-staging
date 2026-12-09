@@ -7,8 +7,8 @@
     <div class="breadcrumb"><a href="/">Accueil</a> &middot; Tiers &middot; {{ tiers | length }} fiche(s)</div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/tiers/nouveau?kind=client">+ Client</a>
-    <a class="btn" href="/tiers/nouveau?kind=fournisseur">+ Fournisseur</a>
+    {% if can_web_action(user, "tiers") %}<a class="btn btn-primary" href="/tiers/nouveau?kind=client">+ Client</a>{% endif %}
+    {% if can_web_action(user, "tiers") %}<a class="btn" href="/tiers/nouveau?kind=fournisseur">+ Fournisseur</a>{% endif %}
   </div>
 </div>
 
@@ -61,8 +61,7 @@
         {% else %}
         <tr>
           <td colspan="8" class="empty">
-            Aucun tiers enregistré. Créez un <a href="/tiers/nouveau?kind=client">client</a>
-            ou un <a href="/tiers/nouveau?kind=fournisseur">fournisseur</a>.
+            Aucun tiers enregistré.{% if can_web_action(user, "tiers") %} Créez un <a href="/tiers/nouveau?kind=client">client</a> ou un <a href="/tiers/nouveau?kind=fournisseur">fournisseur</a>.{% endif %}
           </td>
         </tr>
         {% endfor %}

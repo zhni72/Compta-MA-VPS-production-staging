@@ -11,7 +11,7 @@
   <div class="actions"><a class="btn" href="/tiers">Annuler</a></div>
 </div>
 
-<form method="post" action="/tiers/nouveau">
+{% if can_web_action(user, "tiers") %}<form method="post" action="/tiers/nouveau">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="card">
     <header><span>Identité</span></header>
@@ -93,7 +93,7 @@
       </span>
     </div>
   </div>
-</form>
+</form>{% endif %}
 
 <script>
   // Le champ ICE est inutile pour un particulier : on le désactive visuellement.

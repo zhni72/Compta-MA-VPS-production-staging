@@ -7,9 +7,9 @@
     <div class="breadcrumb">Exercice {{ year }} &middot; situation au {{ today | date_fr }}</div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/factures/nouvelle?type=vente">+ Facture de vente</a>
-    <a class="btn" href="/factures/nouvelle?type=achat">+ Facture d'achat</a>
-    <a class="btn" href="/ecritures/nouvelle">+ Écriture</a>
+    {% if can_web_action(user, "sales") %}<a class="btn btn-primary" href="/factures/nouvelle?type=vente">+ Facture de vente</a>{% endif %}
+    {% if can_web_action(user, "sales") %}<a class="btn" href="/factures/nouvelle?type=achat">+ Facture d'achat</a>{% endif %}
+    {% if can_web_action(user, "accounting") %}<a class="btn" href="/ecritures/nouvelle">+ Écriture</a>{% endif %}
   </div>
 </div>
 

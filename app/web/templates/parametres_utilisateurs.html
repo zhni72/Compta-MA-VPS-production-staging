@@ -11,7 +11,7 @@
   <div class="actions">
     <a class="btn" href="/parametres/exercices">Exercices</a>
     <a class="btn" href="/parametres/societe">Fiche société</a>
-    <a class="btn" href="/admin/demandes">Demandes d'accès</a>
+    {% if can_web_action(user, "admin") %}<a class="btn" href="/admin/demandes">Demandes d'accès</a>{% endif %}
   </div>
 </div>
 
@@ -37,40 +37,40 @@
           <td class="center">{{ 'Oui' if u.id in mfa_actifs else 'Non' }}</td>
           <td>{{ u.expires_at.strftime('%d/%m/%Y') if u.expires_at else '—' }}</td>
           <td style="white-space:normal; min-width:260px">
-            {% if u.id != user.id %}
+            {% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) %}
             {% if u.status == 'suspendu' or not u.is_active %}
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/activer" style="display:inline">
+            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/activer" style="display:inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small btn-success">Activer</button>
-            </form>
+            </form>{% endif %}
             {% else %}
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/suspendre" style="display:inline">
+            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/suspendre" style="display:inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small">Suspendre</button>
-            </form>
+            </form>{% endif %}
             {% endif %}
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/prolonger" style="display:inline">
+            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/prolonger" style="display:inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="jours" value="30">
               <button type="submit" class="btn btn-small" title="Prolonger de 30 jours">+30 j</button>
-            </form>
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/revoquer-sessions" style="display:inline">
+            </form>{% endif %}
+            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/revoquer-sessions" style="display:inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small" title="Fermer toutes ses sessions">Sessions</button>
-            </form>
+            </form>{% endif %}
             {# LAC-IAM-02 §S03 : ré-initialisation MFA administrée — ré-authentification
                (mot de passe + code TOTP si le compte admin est enrôlé) et motif
                obligatoire ; un code d'autorisation à usage unique est affiché ensuite. #}
-            <form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline-block; white-space:normal; margin-top:4px"
+            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline-block; white-space:normal; margin-top:4px"
                   onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Son secret TOTP et ses codes de secours seront supprimés et ses sessions fermées. Un code d\'autorisation à usage unique sera affiché.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px" autocomplete="current-password">
               <input type="text" name="reauth_code" placeholder="Code TOTP (si actif)" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width:130px">
               <input type="text" name="motif" placeholder="Motif (10 car. min.)" required minlength="10" maxlength="200" style="width:150px">
               <button type="submit" class="btn btn-small btn-danger">Reset MFA</button>
-            </form>
+            </form>{% endif %}
             {% else %}
-            <span class="field-help">Votre compte</span>
+            <span class="field-help">{{ "Votre compte" if u.id == user.id else "Compte protégé" }}</span>
             {% endif %}
           </td>
         </tr>
@@ -83,7 +83,7 @@
 <div class="grid cols-2">
   <div class="card">
     <header><span>Créer un utilisateur</span></header>
-    <form method="post" action="/parametres/utilisateurs">
+    {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
         <div class="form-grid cols-2">
@@ -131,7 +131,7 @@
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Créer l'utilisateur</button>
       </div>
-    </form>
+    </form>{% endif %}
   </div>
 
   <div class="card">

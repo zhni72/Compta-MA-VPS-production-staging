@@ -21,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.access_policy import can_web_action, has_roles
 from app.core.config import settings
 from app.core.security import decode_token, decode_token_unverified
 from app.db.session import get_db
@@ -436,7 +437,7 @@ def is_safe_origin(request: Request) -> bool:
 
 
 def require_role(user: User, *codes: str) -> None:
-    if user.is_superadmin or user.role_codes.intersection(codes):
+    if has_roles(user, *codes):
         return
     raise NotAuthorized()
 
@@ -466,6 +467,17 @@ def exiger_ecriture(user: User = Depends(get_web_user)) -> None:
     ensure_can_write(user)
 
 
+def exiger_action(action: str):
+    """Autorisation avant traitement du corps ou récupération des données."""
+    def dependency(user: User = Depends(get_web_user)) -> None:
+        if not can_web_action(user, action):
+            raise NotAuthorized()
+    return dependency
+
+
+templates.env.globals["can_web_action"] = can_web_action
+
+
 def render(
     request: Request,
     template: str,
@@ -488,6 +500,7 @@ def render(
             "docs_enabled": docs_enabled(),
             "csrf_token": csrf_token_for_request(request),
             "live_signup_enabled": settings.live_signup_enabled,
+            "mfa_required_all": settings.mfa_required_all,
             "devise": settings.currency,
             "user": user,
             "company": company,

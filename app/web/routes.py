@@ -136,7 +136,7 @@ from app.web.deps import (
     NotAuthorized,
     clear_mfa_pending_cookie,
     etat_session_web,
-    exiger_ecriture,
+    exiger_action,
     format_amount,
     get_web_company,
     get_web_user,
@@ -215,7 +215,8 @@ def destination_interne(next: str | None) -> str:
 
 @router.get("/connexion", response_class=HTMLResponse)
 def page_connexion(
-    request: Request, next: str = "/", db: Session = Depends(get_db)
+    request: Request, next: str = "/", db: Session = Depends(get_db),
+    activation: bool = False,
 ) -> HTMLResponse:
     """Écran de connexion — la session est VALIDÉE, pas seulement détectée.
 
@@ -232,21 +233,24 @@ def page_connexion(
     """
     destination = destination_interne(next)
     etat = etat_session_web(request, db)
-    if etat == "ok":
+    if etat == "ok" and not activation:
         return RedirectResponse(destination, status_code=303)
-    if etat == "enroll":
+    if etat == "enroll" and not activation:
         return RedirectResponse("/mfa/enroler", status_code=303)
     contexte: dict[str, str] = {
         "title": "Connexion",
         "next_url": destination,
     }
-    if etat == "mfa":
+    if activation:
+        contexte["msg"] = "Compte activé. Connectez-vous avec votre adresse et le mot de passe que vous venez de définir. Si un autre compte est ouvert, utilisez une fenêtre privée."
+        contexte["level"] = "success"
+    elif etat == "mfa":
         contexte["msg"] = (
             "Connexion incomplète : reconnectez-vous et saisissez votre second facteur."
         )
         contexte["level"] = "warning"
     reponse = render(request, "login.html", **contexte)
-    if request.cookies.get(SESSION_COOKIE):
+    if request.cookies.get(SESSION_COOKIE) and etat not in ("ok", "enroll"):
         # Cookie refusé : purge navigateur systématique (coupe toute boucle).
         reponse.delete_cookie(SESSION_COOKIE, path="/")
     return reponse
@@ -322,12 +326,15 @@ def connexion(
     # MFA : second facteur avant toute session (cookie d'attente 5 min).
     if mfa_enrolled(db, user.id):
         response = redirect_to("/mfa/verifier?next=" + destination, "", "info")
+        logout_user(response, db, request.cookies.get(SESSION_COOKIE))
         set_mfa_pending_cookie(response, create_mfa_pending_token(user))
         return response
     jeton = create_session(
         db, user, ip=ip, user_agent=request.headers.get("user-agent", "")
     )
     response = redirect_to(destination, f"Bienvenue {user.full_name}.")
+    logout_user(response, db, request.cookies.get(SESSION_COOKIE))
+    clear_mfa_pending_cookie(response)
     login_user(response, jeton)
     return response
 
@@ -475,7 +482,7 @@ def liste_tiers(
     )
 
 
-@router.get("/tiers/nouveau", response_class=HTMLResponse)
+@router.get("/tiers/nouveau", response_class=HTMLResponse, dependencies=[Depends(exiger_action("tiers"))])
 def formulaire_tiers(
     request: Request,
     kind: str = Query(default="client"),
@@ -495,7 +502,7 @@ def formulaire_tiers(
     )
 
 
-@router.post("/tiers/nouveau")
+@router.post("/tiers/nouveau", dependencies=[Depends(exiger_action("tiers"))])
 def creer_tiers(
     request: Request,
     kind: str = Form("client"),
@@ -512,7 +519,6 @@ def creer_tiers(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -630,7 +636,7 @@ def liste_factures(
     )
 
 
-@router.get("/factures/nouvelle", response_class=HTMLResponse)
+@router.get("/factures/nouvelle", response_class=HTMLResponse, dependencies=[Depends(exiger_action("sales"))])
 def formulaire_facture(
     request: Request,
     type: str = Query(default="vente"),
@@ -660,7 +666,7 @@ def formulaire_facture(
     )
 
 
-@router.post("/factures/nouvelle")
+@router.post("/factures/nouvelle", dependencies=[Depends(exiger_action("sales"))])
 def creer_facture(
     request: Request,
     invoice_type: str = Form("vente"),
@@ -679,7 +685,6 @@ def creer_facture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -772,7 +777,7 @@ def detail_facture(
     )
 
 
-@router.post("/factures/{invoice_id}/valider")
+@router.post("/factures/{invoice_id}/valider", dependencies=[Depends(exiger_action("accounting"))])
 def valider_facture(
     invoice_id: int,
     user: User = Depends(get_web_user),
@@ -804,7 +809,7 @@ def valider_facture(
     )
 
 
-@router.post("/factures/{invoice_id}/regler")
+@router.post("/factures/{invoice_id}/regler", dependencies=[Depends(exiger_action("payment"))])
 def regler_facture(
     invoice_id: int,
     amount: str = Form(...),
@@ -848,7 +853,7 @@ def regler_facture(
     )
 
 
-@router.post("/factures/{invoice_id}/annuler")
+@router.post("/factures/{invoice_id}/annuler", dependencies=[Depends(exiger_action("accounting"))])
 def annuler_facture(
     invoice_id: int,
     reason: str = Form(...),
@@ -1014,7 +1019,7 @@ def liste_ecritures(
     )
 
 
-@router.get("/ecritures/nouvelle", response_class=HTMLResponse)
+@router.get("/ecritures/nouvelle", response_class=HTMLResponse, dependencies=[Depends(exiger_action("accounting"))])
 def formulaire_ecriture(
     request: Request,
     journal_code: str = Query(default="OD"),
@@ -1042,7 +1047,7 @@ def formulaire_ecriture(
     )
 
 
-@router.post("/ecritures/nouvelle")
+@router.post("/ecritures/nouvelle", dependencies=[Depends(exiger_action("accounting"))])
 def creer_ecriture(
     request: Request,
     journal_code: str = Form("OD"),
@@ -1057,7 +1062,6 @@ def creer_ecriture(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -1102,13 +1106,12 @@ def creer_ecriture(
     )
 
 
-@router.post("/ecritures/{entry_id}/valider")
+@router.post("/ecritures/{entry_id}/valider", dependencies=[Depends(exiger_action("accounting"))])
 def valider_ecriture(
     entry_id: int,
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -1124,14 +1127,13 @@ def valider_ecriture(
     return redirect_to("/ecritures", f"Écriture {ecriture.entry_number} validée.")
 
 
-@router.post("/ecritures/{entry_id}/extourner")
+@router.post("/ecritures/{entry_id}/extourner", dependencies=[Depends(exiger_action("accounting"))])
 def extourner_ecriture(
     entry_id: int,
     reason: str = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
@@ -1183,7 +1185,7 @@ def liste_comptes(
     )
 
 
-@router.post("/comptes/nouveau")
+@router.post("/comptes/nouveau", dependencies=[Depends(exiger_action("accounting"))])
 def creer_compte(
     number: str = Form(...),
     label: str = Form(...),
@@ -1191,7 +1193,6 @@ def creer_compte(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     try:
         ensure_account(db, number.strip(), label=label.strip(), is_collectif=is_collectif == "1")
@@ -1631,6 +1632,12 @@ def page_societe(
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    societes_q = select(Company).order_by(Company.id)
+    if not user.is_superadmin:
+        if user.company_ids:
+            societes_q = societes_q.where(Company.id.in_(user.company_ids))
+        elif settings.is_demo or settings.environment == "production":
+            societes_q = societes_q.where(Company.id == -1)
     return render(
         request,
         "parametres_societe.html",
@@ -1638,18 +1645,18 @@ def page_societe(
         company=company,
         title="Fiche de la société",
         active="societe",
-        societes=db.execute(select(Company).order_by(Company.id)).scalars().all(),
+        societes=db.execute(societes_q).scalars().all(),
         total_comptes_plan=db.execute(
             select(func.count()).select_from(Account)
         ).scalar_one(),
         exercices=db.execute(
-            select(FiscalYear).order_by(FiscalYear.year.desc())
+            select(FiscalYear).where(FiscalYear.company_id == (company.id if company else -1)).order_by(FiscalYear.year.desc())
         ).scalars().all(),
         annee_courante=date.today().year,
     )
 
 
-@router.post("/parametres/societe")
+@router.post("/parametres/societe", dependencies=[Depends(exiger_action("management"))])
 def enregistrer_societe(
     request: Request,
     name: str = Form(...),
@@ -1755,7 +1762,7 @@ def page_exercices(
     )
 
 
-@router.post("/parametres/exercices/nouveau")
+@router.post("/parametres/exercices/nouveau", dependencies=[Depends(exiger_action("management"))])
 def creer_exercice(
     year: int = Form(...),
     user: User = Depends(get_web_user),
@@ -1773,7 +1780,7 @@ def creer_exercice(
     return redirect_to("/parametres/exercices", f"Exercice {year} ouvert.")
 
 
-@router.get("/parametres/utilisateurs", response_class=HTMLResponse)
+@router.get("/parametres/utilisateurs", response_class=HTMLResponse, dependencies=[Depends(exiger_action("admin"))])
 def page_utilisateurs(
     request: Request,
     user: User = Depends(get_web_user),
@@ -1804,7 +1811,7 @@ def page_utilisateurs(
     )
 
 
-@router.post("/parametres/utilisateurs")
+@router.post("/parametres/utilisateurs", dependencies=[Depends(exiger_action("admin"))])
 def creer_compte_utilisateur(
     request: Request,
     email: str = Form(...),
@@ -1862,6 +1869,8 @@ def _cible_compte(db: Session, user_id: int, admin: User) -> User | RedirectResp
     cible = db.get(User, user_id)
     if cible is None:
         return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
+    if cible.is_superadmin and not admin.is_superadmin:
+        raise NotAuthorized()
     if cible.id == admin.id:
         return redirect_to(
             "/parametres/utilisateurs",
@@ -1882,7 +1891,7 @@ def _notifier_changement(db: Session, cible: User, detail: str) -> None:
                 body_html=html, kind="sensible")
 
 
-@router.post("/parametres/utilisateurs/{user_id}/suspendre")
+@router.post("/parametres/utilisateurs/{user_id}/suspendre", dependencies=[Depends(exiger_action("admin"))])
 def suspendre_compte(
     request: Request,
     user_id: int,
@@ -1907,7 +1916,7 @@ def suspendre_compte(
     return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} suspendu.", "info")
 
 
-@router.post("/parametres/utilisateurs/{user_id}/activer")
+@router.post("/parametres/utilisateurs/{user_id}/activer", dependencies=[Depends(exiger_action("admin"))])
 def activer_compte(
     request: Request,
     user_id: int,
@@ -1930,7 +1939,7 @@ def activer_compte(
     return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} activé.")
 
 
-@router.post("/parametres/utilisateurs/{user_id}/expirer")
+@router.post("/parametres/utilisateurs/{user_id}/expirer", dependencies=[Depends(exiger_action("admin"))])
 def expirer_compte(
     request: Request,
     user_id: int,
@@ -1955,7 +1964,7 @@ def expirer_compte(
     return redirect_to("/parametres/utilisateurs", f"Compte {cible.email} expiré.", "info")
 
 
-@router.post("/parametres/utilisateurs/{user_id}/prolonger")
+@router.post("/parametres/utilisateurs/{user_id}/prolonger", dependencies=[Depends(exiger_action("admin"))])
 def prolonger_compte(
     request: Request,
     user_id: int,
@@ -1991,7 +2000,7 @@ def prolonger_compte(
     )
 
 
-@router.post("/parametres/utilisateurs/{user_id}/revoquer-sessions")
+@router.post("/parametres/utilisateurs/{user_id}/revoquer-sessions", dependencies=[Depends(exiger_action("admin"))])
 def revoquer_sessions_compte(
     request: Request,
     user_id: int,
@@ -2018,7 +2027,7 @@ def revoquer_sessions_compte(
     )
 
 
-@router.post("/parametres/utilisateurs/{user_id}/reinitialiser-mfa")
+@router.post("/parametres/utilisateurs/{user_id}/reinitialiser-mfa", dependencies=[Depends(exiger_action("admin"))])
 def reinitialiser_mfa_compte(
     request: Request,
     user_id: int,
@@ -2403,7 +2412,7 @@ def telecharger_tableau_cessions(
 
 
 
-@router.get("/immobilisations/nouvelle", response_class=HTMLResponse)
+@router.get("/immobilisations/nouvelle", response_class=HTMLResponse, dependencies=[Depends(exiger_action("accounting"))])
 def formulaire_immobilisation(
     request: Request,
     user: User = Depends(get_web_user),
@@ -2447,7 +2456,7 @@ def formulaire_immobilisation(
     )
 
 
-@router.post("/immobilisations/nouvelle")
+@router.post("/immobilisations/nouvelle", dependencies=[Depends(exiger_action("accounting"))])
 def creer_immobilisation_web(
     label: str = Form(...),
     account_number: str = Form(...),
@@ -2467,7 +2476,6 @@ def creer_immobilisation_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre une fiche d'immobilisation (et son écriture d'acquisition si demandé)."""
     redirection = _societe_pdf(company)
@@ -2516,13 +2524,12 @@ def creer_immobilisation_web(
     )
 
 
-@router.post("/immobilisations/dotations")
+@router.post("/immobilisations/dotations", dependencies=[Depends(exiger_action("accounting"))])
 def comptabiliser_dotations_web(
     year: int = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate en une action les dotations de toutes les immobilisations en service."""
     redirection = _societe_pdf(company)
@@ -2616,14 +2623,13 @@ def telecharger_plan_amortissement(
 
 
 
-@router.post("/immobilisations/{code}/doter")
+@router.post("/immobilisations/{code}/doter", dependencies=[Depends(exiger_action("accounting"))])
 def doter_immobilisation(
     code: str,
     exercice: int = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate la dotation aux amortissements d'un exercice (6193x / 283x)."""
     redirection = _societe_pdf(company)
@@ -2646,7 +2652,7 @@ def doter_immobilisation(
     )
 
 
-@router.post("/immobilisations/{code}/ceder")
+@router.post("/immobilisations/{code}/ceder", dependencies=[Depends(exiger_action("accounting"))])
 def ceder_immobilisation_web(
     code: str,
     date_cession: str = Form(...),
@@ -2658,7 +2664,6 @@ def ceder_immobilisation_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cède une immobilisation : produit, sortie d'actif et régularisation art. 106."""
     redirection = _societe_pdf(company)
@@ -2690,7 +2695,7 @@ def ceder_immobilisation_web(
     )
 
 
-@router.post("/immobilisations/{code}/rebut")
+@router.post("/immobilisations/{code}/rebut", dependencies=[Depends(exiger_action("accounting"))])
 def rebut_immobilisation(
     code: str,
     date_rebut: str = Form(...),
@@ -2699,7 +2704,6 @@ def rebut_immobilisation(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Met une immobilisation au rebut (sortie d'actif sans contrepartie)."""
     redirection = _societe_pdf(company)
@@ -2937,7 +2941,7 @@ def exporter_journal(
     )
 
 
-@router.post("/audit/sceller")
+@router.post("/audit/sceller", dependencies=[Depends(exiger_action("management"))])
 def sceller_la_piste(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -3007,7 +3011,7 @@ def page_rapprochement(
     )
 
 
-@router.post("/rapprochement/importer")
+@router.post("/rapprochement/importer", dependencies=[Depends(exiger_action("accounting"))])
 def importer_releve_web(
     account_number: str = Form(...),
     date_from: str = Form(...),
@@ -3018,7 +3022,6 @@ def importer_releve_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Importe un relevé collé au format CSV normalisé (point-virgule)."""
     redirection = _societe_pdf(company)
@@ -3048,13 +3051,12 @@ def importer_releve_web(
     )
 
 
-@router.post("/rapprochement/{releve_id}/auto")
+@router.post("/rapprochement/{releve_id}/auto", dependencies=[Depends(exiger_action("accounting"))])
 def rapprochement_automatique_web(
     releve_id: int,
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Apparie automatiquement les lignes du relevé (montant exact, date proche)."""
     redirection = _societe_pdf(company)
@@ -3073,7 +3075,7 @@ def rapprochement_automatique_web(
 
 
 
-@router.post("/rapprochement/lignes/{ligne_id}/rapprocher")
+@router.post("/rapprochement/lignes/{ligne_id}/rapprocher", dependencies=[Depends(exiger_action("accounting"))])
 def rapprocher_ligne_web(
     ligne_id: int,
     entry_line_id: str = Form(""),
@@ -3081,7 +3083,6 @@ def rapprocher_ligne_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Rapproche (ou ajuste) une ligne de relevé avec une écriture de trésorerie."""
     redirection = _societe_pdf(company)
@@ -3112,13 +3113,12 @@ def rapprocher_ligne_web(
     return redirect_to(f"/rapprochement?releve_id={releve.id}", "Ligne rapprochée.")
 
 
-@router.post("/rapprochement/lignes/{ligne_id}/de-rapprocher")
+@router.post("/rapprochement/lignes/{ligne_id}/de-rapprocher", dependencies=[Depends(exiger_action("accounting"))])
 def de_rapprocher_ligne_web(
     ligne_id: int,
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Annule le rapprochement d'une ligne de relevé."""
     redirection = _societe_pdf(company)
@@ -3143,7 +3143,7 @@ def de_rapprocher_ligne_web(
 # ---------------------------------------------------------------------------
 # Cloture d'exercice et verrouillage de periode (P1.6 — ecart 9)
 # ---------------------------------------------------------------------------
-@router.post("/parametres/exercices/{year}/cloturer")
+@router.post("/parametres/exercices/{year}/cloturer", dependencies=[Depends(exiger_action("management"))])
 def cloturer_exercice_web(
     year: int,
     user: User = Depends(get_web_user),
@@ -3180,7 +3180,7 @@ def cloturer_exercice_web(
     return redirect_to("/parametres/exercices", message)
 
 
-@router.post("/parametres/exercices/{year}/verrouiller")
+@router.post("/parametres/exercices/{year}/verrouiller", dependencies=[Depends(exiger_action("management"))])
 def verrouiller_periode_web(
     year: int,
     periode: str = Form(""),
@@ -3216,7 +3216,7 @@ def verrouiller_periode_web(
     )
 
 
-@router.post("/parametres/exercices/{year}/{statut}")
+@router.post("/parametres/exercices/{year}/{statut}", dependencies=[Depends(exiger_action("management"))])
 def changer_statut_exercice(
     year: int,
     statut: str,
@@ -3287,7 +3287,7 @@ def changer_statut_exercice(
         return redirect_to("/parametres/exercices", f"Opération refusée : {exc}", "error")
 
 
-@router.post("/parametres/verrous/{lock_id}/deverrouiller")
+@router.post("/parametres/verrous/{lock_id}/deverrouiller", dependencies=[Depends(exiger_action("management"))])
 def deverrouiller_periode_web(
     lock_id: int,
     motif: str = Form(...),
@@ -3350,7 +3350,7 @@ def page_stocks(
     )
 
 
-@router.post("/stocks/article")
+@router.post("/stocks/article", dependencies=[Depends(exiger_action("accounting"))])
 def creer_article_web(
     reference: str = Form(...),
     label: str = Form(...),
@@ -3362,7 +3362,6 @@ def creer_article_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree une fiche article (compte de stock 3xxx, methode de valorisation)."""
     redirection = _societe_pdf(company)
@@ -3392,7 +3391,7 @@ def creer_article_web(
     )
 
 
-@router.post("/stocks/{reference}/mouvement")
+@router.post("/stocks/{reference}/mouvement", dependencies=[Depends(exiger_action("accounting"))])
 def mouvement_stock_web(
     reference: str,
     movement_date: str = Form(...),
@@ -3403,7 +3402,6 @@ def mouvement_stock_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre une entree ou une sortie valorisee (CMUP/FIFO) et son ecriture."""
     redirection = _societe_pdf(company)
@@ -3434,13 +3432,12 @@ def mouvement_stock_web(
     )
 
 
-@router.post("/stocks/stock-final")
+@router.post("/stocks/stock-final", dependencies=[Depends(exiger_action("accounting"))])
 def stock_final_web(
     exercice: int = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Constate le stock final et la variation (regime intermittent, 3111 / 6114)."""
     redirection = _societe_pdf(company)
@@ -3520,7 +3517,7 @@ def page_greffe(
     )
 
 
-@router.post("/greffe/dossier")
+@router.post("/greffe/dossier", dependencies=[Depends(exiger_action("accounting"))])
 def creer_dossier_greffe_web(
     exercice: int = Form(...),
     forme_juridique: str = Form(""),
@@ -3530,7 +3527,6 @@ def creer_dossier_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree le dossier de depot de l'exercice (date limite : cloture + 6 mois)."""
     redirection = _societe_pdf(company)
@@ -3568,14 +3564,13 @@ def _dossier_web(
         return None, redirect_to("/greffe", f"Erreur : {exc}", "error")
 
 
-@router.post("/greffe/{deposit_id}/pieces/generer")
+@router.post("/greffe/{deposit_id}/pieces/generer", dependencies=[Depends(exiger_action("accounting"))])
 def generer_pieces_greffe_web(
     deposit_id: int,
     date_ag: str = Form(""),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Genere les pieces produites par l'application (etats, bordereau, rapport, PV).
 
@@ -3609,7 +3604,7 @@ def generer_pieces_greffe_web(
     )
 
 
-@router.post("/greffe/{deposit_id}/pieces")
+@router.post("/greffe/{deposit_id}/pieces", dependencies=[Depends(exiger_action("accounting"))])
 def televerser_piece_greffe_web(
     deposit_id: int,
     piece_code: str = Form(...),
@@ -3617,7 +3612,6 @@ def televerser_piece_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Televerse une piece PDF du dossier (controle 10 Mo du portail)."""
     redirection = _societe_pdf(company)
@@ -3647,14 +3641,13 @@ def televerser_piece_greffe_web(
     )
 
 
-@router.post("/greffe/{deposit_id}/pieces/{piece_code}/supprimer")
+@router.post("/greffe/{deposit_id}/pieces/{piece_code}/supprimer", dependencies=[Depends(exiger_action("accounting"))])
 def supprimer_piece_greffe_web(
     deposit_id: int,
     piece_code: str,
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Retire une piece du dossier (fichier archive et ligne)."""
     redirection = _societe_pdf(company)
@@ -3674,7 +3667,7 @@ def supprimer_piece_greffe_web(
     return redirect_to(f"/greffe?year={depot.exercice}", "Pièce retirée du dossier.")
 
 
-@router.post("/greffe/{deposit_id}/etat")
+@router.post("/greffe/{deposit_id}/etat", dependencies=[Depends(exiger_action("accounting"))])
 def changer_etat_greffe_web(
     deposit_id: int,
     etat: str = Form(...),
@@ -3683,7 +3676,6 @@ def changer_etat_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Fait evoluer le dossier dans les 7 etats du portail (transitions controlees)."""
     redirection = _societe_pdf(company)
@@ -3711,7 +3703,7 @@ def changer_etat_greffe_web(
     )
 
 
-@router.post("/greffe/{deposit_id}/paiement")
+@router.post("/greffe/{deposit_id}/paiement", dependencies=[Depends(exiger_action("accounting"))])
 def paiement_greffe_web(
     deposit_id: int,
     montant: str = Form(...),
@@ -3720,7 +3712,6 @@ def paiement_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Enregistre le paiement des taxes (delai de 3 jours des l'approbation)."""
     redirection = _societe_pdf(company)
@@ -3750,7 +3741,7 @@ def paiement_greffe_web(
     )
 
 
-@router.post("/greffe/{deposit_id}/certificat")
+@router.post("/greffe/{deposit_id}/certificat", dependencies=[Depends(exiger_action("accounting"))])
 def certificat_greffe_web(
     deposit_id: int,
     fichier: UploadFile = File(...),
@@ -3758,7 +3749,6 @@ def certificat_greffe_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Archive le certificat de depot signe (preuve legale, SHA-256 en base)."""
     redirection = _societe_pdf(company)
@@ -3786,14 +3776,13 @@ def certificat_greffe_web(
     )
 
 
-@router.post("/greffe/{deposit_id}/amende")
+@router.post("/greffe/{deposit_id}/amende", dependencies=[Depends(exiger_action("accounting"))])
 def amende_greffe_web(
     deposit_id: int,
     montant: str = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Provisionne l'amende hors delai (dotation 6195 / provision 1515)."""
     redirection = _societe_pdf(company)
@@ -3961,7 +3950,7 @@ def page_paie(
     )
 
 
-@router.post("/paie/salarie")
+@router.post("/paie/salarie", dependencies=[Depends(exiger_action("accounting"))])
 def creer_salarie_web(
     matricule: str = Form(...),
     nom: str = Form(...),
@@ -3977,7 +3966,6 @@ def creer_salarie_web(
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Cree la fiche salarie et son premier element contractuel de remuneration."""
     redirection = _societe_pdf(company)
@@ -4018,13 +4006,12 @@ def creer_salarie_web(
     )
 
 
-@router.post("/paie/preparer")
+@router.post("/paie/preparer", dependencies=[Depends(exiger_action("accounting"))])
 def preparer_paie_web(
     periode: str = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Prepare (calcule) la paie de la periode demandee."""
     redirection = _societe_pdf(company)
@@ -4043,13 +4030,12 @@ def preparer_paie_web(
     )
 
 
-@router.post("/paie/valider")
+@router.post("/paie/valider", dependencies=[Depends(exiger_action("management"))])
 def valider_paie_web(
     periode: str = Form(...),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Valide la paie : ecriture globale (equilibre controle) et bulletins figes."""
     redirection = _societe_pdf(company)
@@ -4071,14 +4057,13 @@ def valider_paie_web(
     )
 
 
-@router.post("/paie/payer")
+@router.post("/paie/payer", dependencies=[Depends(exiger_action("management"))])
 def payer_paie_web(
     periode: str = Form(...),
     mode: str = Form("virement"),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
-    _: None = Depends(exiger_ecriture),
 ) -> RedirectResponse:
     """Regle le net a payer (virement 5141 ou caisse 5161)."""
     redirection = _societe_pdf(company)
@@ -4242,7 +4227,7 @@ def page_liasse(
     )
 
 
-@router.post("/liasse/enregistrer")
+@router.post("/liasse/enregistrer", dependencies=[Depends(exiger_action("accounting"))])
 def liasse_enregistrer_web(
     year: int = Form(...),
     modele: str = Form(""),
@@ -4290,7 +4275,7 @@ def liasse_enregistrer_web(
     )
 
 
-@router.post("/liasse/depot")
+@router.post("/liasse/depot", dependencies=[Depends(exiger_action("management"))])
 def liasse_depot_web(
     year: int = Form(...),
     modele: str = Form(""),

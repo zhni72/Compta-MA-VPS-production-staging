@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_action
+from app.core.config import settings
 from app.core.rate_limit import (
     TOTP_ACCOUNT_LIMIT,
     TOTP_WINDOW_SECONDS,
@@ -543,6 +544,9 @@ def desactiver(
     db: Session = Depends(get_db),
     user: User = Depends(get_web_user),
 ) -> RedirectResponse:
+    if settings.mfa_required_all:
+        from app.web.deps import NotAuthorized
+        raise NotAuthorized()
     # Ré-authentification : le mot de passe courant est re-demandé (NIST).
     if not verify_password(password, user.password_hash):
         logger.warning("mfa.desactiver ré-auth refusée user_id=%s", user.id)

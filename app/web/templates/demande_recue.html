@@ -11,14 +11,18 @@
   <div class="login-card">
     <header>
       <h1>{{ app_name }}</h1>
-      {% if verifiee %}
+      {% if redondante %}
+      <p>Demande déjà prise en compte</p>
+      {% elif verifiee %}
       <p>E-mail vérifié — demande en cours de validation</p>
       {% else %}
       <p>Demande envoyée — vérifiez votre e-mail</p>
       {% endif %}
     </header>
     <div class="body">
-      {% if verifiee %}
+      {% if redondante %}
+      <div class="alert alert-info">Votre adresse a déjà un compte ou une demande en cours. Consultez vos précédents messages ou contactez l’administrateur.</div>
+      {% elif verifiee %}
       <div class="alert alert-success">Votre adresse est vérifiée. L'administrateur va examiner votre demande ; vous recevrez une invitation en cas d'approbation.</div>
       {% else %}
       <div class="alert alert-success">Un e-mail de vérification vient de vous être envoyé (valable 24 heures). Cliquez sur son lien pour transmettre votre demande à l'administrateur.</div>

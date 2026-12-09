@@ -10,7 +10,7 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/ecritures/nouvelle">+ Nouvelle écriture</a>
+    {% if can_web_action(user, "accounting") %}<a class="btn btn-primary" href="/ecritures/nouvelle">+ Nouvelle écriture</a>{% endif %}
     <a class="btn" href="/etats/journal?year={{ exercice }}">Journal comptable</a>
   </div>
 </div>
@@ -70,17 +70,17 @@
           </td>
           <td class="center" style="white-space:nowrap">
             {% if e.status == 'draft' %}
-            <form method="post" action="/ecritures/{{ e.id }}/valider" style="display:inline">
+            {% if can_web_action(user, "accounting") %}<form method="post" action="/ecritures/{{ e.id }}/valider" style="display:inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button class="btn btn-small btn-success" type="submit">Valider</button>
-            </form>
+            </form>{% endif %}
             {% else %}
-            <form method="post" action="/ecritures/{{ e.id }}/extourner" style="display:inline"
+            {% if can_web_action(user, "accounting") %}<form method="post" action="/ecritures/{{ e.id }}/extourner" style="display:inline"
                   onsubmit="return confirm('Générer une contre-écriture pour cette écriture ?');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="reason" value="Correction">
               <button class="btn btn-small" type="submit">Extourner</button>
-            </form>
+            </form>{% endif %}
             {% endif %}
           </td>
         </tr>

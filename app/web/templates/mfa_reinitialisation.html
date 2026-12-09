@@ -5,7 +5,7 @@
   <div>
     <h1>Réinitialisation MFA — {{ cible.email }}</h1>
     <div class="breadcrumb">
-      <a href="/">Accueil</a> &middot; <a href="/parametres/utilisateurs">Utilisateurs</a> &middot; Autorisation de ré-enrôlement
+      <a href="/">Accueil</a> &middot; {% if can_web_action(user, "admin") %}<a href="/parametres/utilisateurs">Utilisateurs</a>{% endif %} &middot; Autorisation de ré-enrôlement
     </div>
   </div>
 </div>
@@ -41,7 +41,7 @@
     <p class="field-help">Motif enregistré : {{ motif }}</p>
   </div>
   <div class="form-actions">
-    <a class="btn btn-primary" href="/parametres/utilisateurs">J'ai transmis le code — retour aux utilisateurs</a>
+    {% if can_web_action(user, "admin") %}<a class="btn btn-primary" href="/parametres/utilisateurs">J'ai transmis le code — retour aux utilisateurs</a>{% endif %}
   </div>
 </div>
 {% endblock %}

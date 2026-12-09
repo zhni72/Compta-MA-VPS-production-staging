@@ -122,6 +122,30 @@ def _verrouiller_demande(db: Session, demande: AccountRequest) -> AccountRequest
     return ligne
 
 
+def _verrou_email(db: Session, email: str) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:email, 46206))"),
+                   {"email": email})
+
+
+def _compte_existant(db: Session, email: str) -> bool:
+    return db.execute(select(User.id).where(User.email == email)).first() is not None
+
+
+def _autre_demande_active(db: Session, demande: AccountRequest, *, invitation_seule=False) -> bool:
+    """Les demandes non vérifiées ne bloquent jamais la preuve de possession."""
+    from sqlalchemy import and_, or_
+    invitation = and_(AccountRequest.status == DEMANDE_INVITATION_EMISE,
+                      AccountRequest.invitation_token_hash.is_not(None),
+                      AccountRequest.invitation_expires_at >= _now())
+    condition = invitation if invitation_seule else or_(
+        invitation, AccountRequest.status.in_((DEMANDE_EMAIL_VERIFIEE, DEMANDE_EN_ATTENTE)))
+    return db.execute(select(AccountRequest.id).where(
+        AccountRequest.id != demande.id, AccountRequest.email == demande.email,
+        AccountRequest.kind == demande.kind, condition,
+    ).limit(1)).first() is not None
+
+
 def deposer_demande(
     db: Session,
     *,
@@ -208,6 +232,13 @@ def verifier_email_avec_effet(db: Session, token: str) -> tuple[AccountRequest, 
         _transition(demande, DEMANDE_EXPIREE)
         db.flush()
         raise AccountFlowError("Lien expiré : déposez une nouvelle demande.")
+    _verrou_email(db, demande.email)
+    if _compte_existant(db, demande.email) or _autre_demande_active(db, demande):
+        _transition(demande, DEMANDE_EXPIREE)
+        demande.motif_refus = "Demande redondante : compte ou demande vérifiée déjà existants."
+        demande.email_token_hash = None
+        db.flush()
+        return demande, False
     # Rejeu idempotent SANS effet (pré-lectures des messageries) : l'empreinte
     # est conservée, la transition n'a lieu qu'une fois (usage unique d'effet).
     _transition(demande, DEMANDE_EMAIL_VERIFIEE)
@@ -254,6 +285,9 @@ def valider_demande(
         if db.execute(select(Role).where(Role.code == role)).scalar_one_or_none() is None:
             raise AccountFlowError(f"Rôle inconnu : {role}.")
     _verifier_dossiers(db, company_ids)
+    _verrou_email(db, demande.email)
+    if _compte_existant(db, demande.email) or _autre_demande_active(db, demande, invitation_seule=True):
+        raise AccountFlowError("Un compte ou une invitation active existe déjà pour cette adresse.")
     jeton = new_token()
     demande.invitation_token_hash = token_hash(jeton)
     demande.invitation_expires_at = _now() + timedelta(hours=settings.invitation_hours)
@@ -307,10 +341,8 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
     _verifier_parcours(demande.kind)
     company_ids = [int(cid) for cid in json.loads(demande.assigned_company_ids or "[]")]
     _verifier_dossiers(db, company_ids)
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:email, 46206))"),
-                   {"email": demande.email})
-    if db.execute(select(User).where(User.email == demande.email)).scalar_one_or_none() is not None:
+    _verrou_email(db, demande.email)
+    if _compte_existant(db, demande.email):
         raise AccountFlowError("Un compte existe déjà pour cette adresse.")
     # IAM-R03 / IAM-R04 : l'habilitation re-jouée est re-filtrée sur la liste
     # publique (défense en profondeur si `assigned_roles` a été altéré) et le

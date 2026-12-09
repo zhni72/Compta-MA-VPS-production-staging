@@ -16,14 +16,14 @@
       <button type="submit" class="btn">Afficher</button>
     </form>
     {% if depot %}
-    <form method="post" action="/greffe/{{ depot.id }}/pieces/generer" class="inline">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/pieces/generer" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label class="hint" for="date_ag_generer" style="margin-right:6px">Date AG</label>
       <input type="date" id="date_ag_generer" name="date_ag" style="width:150px"
              value="{{ depot.date_ag.isoformat() if depot.date_ag else '' }}"
              aria-label="Date de l'assemblée générale">
       <button type="submit" class="btn btn-primary">Générer les pièces</button>
-    </form>
+    </form>{% endif %}
     <a class="btn" href="/greffe/{{ depot.id }}/dossier">⬇ Archive ZIP</a>
     <a class="btn" href="/greffe/{{ depot.id }}/bordereau.pdf">Bordereau PDF</a>
     {% endif %}
@@ -83,7 +83,7 @@
       de la clôture (loi 5-96, art. 10) et le dépôt au greffe se fait par dépôt de pièces
       (art. 93 ; loi 17-95 art. 14 pour les SA). Un seul dossier par exercice.
     </p>
-    <form method="post" action="/greffe/dossier">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/dossier">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="exercice" value="{{ exercice }}">
       <div class="grid cols-3">
@@ -109,7 +109,7 @@
         </div>
       </div>
       <button type="submit" class="btn btn-primary">Créer le dossier</button>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 {% endif %}
@@ -163,11 +163,11 @@
           <td style="font-family:monospace; font-size:11px">{{ (ligne.hash_sha256 or '—')[:20] }}</td>
           <td>
             {% if ligne.fournie and ligne.document_id %}
-            <form method="post" class="inline"
+            {% if can_web_action(user, "accounting") %}<form method="post" class="inline"
                   action="/greffe/{{ depot.id }}/pieces/{{ ligne.code }}/supprimer">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small">Retirer</button>
-            </form>
+            </form>{% endif %}
             {% endif %}
           </td>
         </tr>
@@ -183,7 +183,7 @@
   <div class="card">
     <header><span>Téléverser une pièce</span></header>
     <div class="body">
-      <form method="post" action="/greffe/{{ depot.id }}/pieces"
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/pieces"
             enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
@@ -199,14 +199,14 @@
           <input type="file" id="fichier" name="fichier" accept="application/pdf" required>
         </div>
         <button type="submit" class="btn btn-primary">Téléverser</button>
-      </form>
+      </form>{% endif %}
     </div>
   </div>
 
   <div class="card">
     <header><span>Suivi du dossier (7 états)</span></header>
     <div class="body">
-      <form method="post" action="/greffe/{{ depot.id }}/etat">
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/etat">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
           <label for="etat">Nouvel état</label>
@@ -227,7 +227,7 @@
           </label>
         </div>
         <button type="submit" class="btn btn-primary">Enregistrer l'état</button>
-      </form>
+      </form>{% endif %}
       {% if depot.amende_montant %}
       <p style="font-size:12px">
         Amende provisionnée : {{ depot.amende_montant | amount }} DH
@@ -240,7 +240,7 @@
   <div class="card">
     <header><span>Taxes et certificat</span></header>
     <div class="body">
-      <form method="post" action="/greffe/{{ depot.id }}/paiement">
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/paiement">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
           <label for="montant">Paiement des taxes (DH)</label>
@@ -259,9 +259,9 @@
           <input type="text" id="reference" name="reference" maxlength="80">
         </div>
         <button type="submit" class="btn">Enregistrer le paiement</button>
-      </form>
+      </form>{% endif %}
       <hr>
-      <form method="post" action="/greffe/{{ depot.id }}/certificat"
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/certificat"
             enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
@@ -273,7 +273,7 @@
           <input type="text" id="reference_certificat" name="reference" maxlength="80">
         </div>
         <button type="submit" class="btn">Archiver le certificat</button>
-      </form>
+      </form>{% endif %}
       {% if depot.certificat_hash %}
       <p style="font-size:12px">
         Certificat archivé le {{ depot.certificat_depose_le | date_fr }} — SHA-256

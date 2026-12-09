@@ -49,10 +49,10 @@
       <li><strong>{{ rupture.entry_number or rupture.entry_id }}</strong> — {{ rupture.type }} : {{ rupture.detail }}</li>
       {% endfor %}
     </ul>
-    <form method="post" action="/audit/sceller" style="margin-top:10px">
+    {% if can_web_action(user, "management") %}<form method="post" action="/audit/sceller" style="margin-top:10px">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn">Sceller les écritures non chaînées</button>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 {% endif %}

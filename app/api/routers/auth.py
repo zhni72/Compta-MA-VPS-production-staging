@@ -136,7 +136,7 @@ def _exiger_session_mfa_fraiche(session_ligne, user: User) -> None:
     """
     from datetime import datetime, timezone
 
-    if not settings.mfa_required_privileged:
+    if not (settings.mfa_required_all or settings.mfa_required_privileged):
         return
     if not getattr(session_ligne, "mfa_passed", False):
         raise HTTPException(
@@ -157,6 +157,7 @@ def _exiger_session_mfa_fraiche(session_ligne, user: User) -> None:
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
     summary="Creer un utilisateur (administrateur)",
+    dependencies=[Depends(require_roles("ADMIN"))],
 )
 def create_user(
     payload: UserCreate,
@@ -181,6 +182,8 @@ def create_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=" ".join(rejets)
         )
+    if payload.is_superadmin and not auteur.is_superadmin:
+        raise HTTPException(status_code=403, detail="Attribution SUPERADMIN interdite.")
     # Attribution de privilèges plateforme : session MFA fraîche exigée.
     if "ADMIN" in (payload.roles or []) or payload.is_superadmin:
         _exiger_session_mfa_fraiche(ligne_session, auteur)
@@ -316,6 +319,7 @@ def mfa_recover(
     "/users/{user_id}/mfa/reset",
     response_model=MfaResetResult,
     summary="Réinitialiser la MFA d'un utilisateur (administrateur, audité)",
+    dependencies=[Depends(require_roles("ADMIN"))],
 )
 def mfa_reset(
     user_id: int,

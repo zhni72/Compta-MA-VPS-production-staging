@@ -10,11 +10,11 @@
     </div>
   </div>
   <div class="actions">
-    <form method="post" action="/stocks/stock-final" style="display:inline">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/stocks/stock-final" style="display:inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="exercice" value="{{ exercice }}">
       <button type="submit" class="btn">Constater le stock final {{ exercice }}</button>
-    </form>
+    </form>{% endif %}
     <a class="btn" href="/immobilisations">Immobilisations</a>
   </div>
 </div>
@@ -59,7 +59,7 @@
 <div class="card">
   <header><span>Nouvel article</span></header>
   <div class="body">
-    <form method="post" action="/stocks/article">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/stocks/article">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
@@ -92,7 +92,7 @@
         </div>
       </div>
       <button type="submit" class="btn btn-primary">Créer l'article</button>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 
@@ -137,7 +137,7 @@
             {% if ligne.sous_seuil %}<span class="badge badge-orange">seuil</span>{% endif %}
           </td>
           <td>
-            <form method="post" action="/stocks/{{ ligne.reference }}/mouvement"
+            {% if can_web_action(user, "accounting") %}<form method="post" action="/stocks/{{ ligne.reference }}/mouvement"
                   style="display:flex; gap:4px; align-items:center">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <select name="movement_type" style="width:90px">
@@ -150,7 +150,7 @@
               <input type="number" name="unit_cost" step="0.01" min="0" placeholder="Coût"
                      style="width:80px">
               <button type="submit" class="btn btn-small">Valider</button>
-            </form>
+            </form>{% endif %}
           </td>
         </tr>
         {% else %}

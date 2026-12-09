@@ -76,7 +76,7 @@
 
 <div class="card">
   <header><span>Créer un compte (divisionnaire ou sous-compte)</span></header>
-  <form method="post" action="/comptes/nouveau">
+  {% if can_web_action(user, "accounting") %}<form method="post" action="/comptes/nouveau">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="body">
       <div class="form-grid cols-3">
@@ -100,6 +100,6 @@
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Créer le compte</button>
     </div>
-  </form>
+  </form>{% endif %}
 </div>
 {% endblock %}

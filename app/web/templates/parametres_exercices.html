@@ -39,20 +39,20 @@
           <td class="center">{{ e.closed_at | date_fr if e.closed_at else '—' }}</td>
           <td class="exercice-actions">
             {% if e.status == 'open' %}
-            <form method="post" action="/parametres/exercices/{{ e.year }}/closed" class="exercice-action"
+            {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/{{ e.year }}/closed" class="exercice-action"
                   onsubmit="return confirm('Clôturer l’exercice {{ e.year }} ? Le bilan doit être équilibré : les à-nouveaux de {{ e.year + 1 }} seront générés.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button class="btn btn-small" type="submit">Clôturer</button>
-            </form>
-            <form method="post" action="/parametres/exercices/{{ e.year }}/locked" class="exercice-action"
+            </form>{% endif %}
+            {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/{{ e.year }}/locked" class="exercice-action"
                   onsubmit="return confirm('Verrouiller l’exercice {{ e.year }} ? Opération définitive (motif tracé).');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="motif" placeholder="Motif (obligatoire)" required
                      minlength="10" style="width:170px">
               <button class="btn btn-small btn-danger" type="submit">Verrouiller</button>
-            </form>
+            </form>{% endif %}
             {% else %}
-            <form method="post" action="/parametres/exercices/{{ e.year }}/open" class="exercice-action"
+            {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/{{ e.year }}/open" class="exercice-action"
                   onsubmit="return confirm('Réouvrir l’exercice {{ e.year }} ? Motif obligatoire, opération tracée ; les à-nouveaux de {{ e.year + 1 }} devront être régénérés.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="motif" placeholder="Motif (obligatoire, ≥ 10 car.)" required
@@ -62,22 +62,22 @@
                 régénérer les à-nouveaux {{ e.year + 1 }}
               </label>
               <button class="btn btn-small btn-success" type="submit">Réouvrir</button>
-            </form>
+            </form>{% endif %}
             {% endif %}
             <a class="btn btn-small" href="/etats/balance?year={{ e.year }}">Balance</a>
             <a class="btn btn-small" href="/etats/bordereau-greffe/pdf?year={{ e.year }}">⬇ Bordereau greffe PDF</a>
             {% if e.status == 'open' %}
-            <form method="post" action="/parametres/exercices/{{ e.year }}/cloturer" class="exercice-action"
+            {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/{{ e.year }}/cloturer" class="exercice-action"
                   onsubmit="return confirm('Clôturer l’exercice {{ e.year }} et générer les écritures d’à-nouveaux de {{ e.year + 1 }} ?');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-small">Clôturer + à-nouveaux</button>
-            </form>
-            <form method="post" action="/parametres/exercices/{{ e.year }}/verrouiller" class="exercice-action">
+            </form>{% endif %}
+            {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/{{ e.year }}/verrouiller" class="exercice-action">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="periode" placeholder="Mois (1-12)" style="width:90px">
               <input type="text" name="motif" placeholder="Motif du verrou" style="width:140px">
               <button type="submit" class="btn btn-small">Verrouiller</button>
-            </form>
+            </form>{% endif %}
             {% endif %}
           </td>
         </tr>
@@ -92,7 +92,7 @@
 <div class="grid cols-2">
   <div class="card">
     <header><span>Ouvrir un nouvel exercice</span></header>
-    <form method="post" action="/parametres/exercices/nouveau">
+    {% if can_web_action(user, "management") %}<form method="post" action="/parametres/exercices/nouveau">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
         <label for="year" class="required">Année de l'exercice</label>
@@ -106,7 +106,7 @@
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Ouvrir l'exercice</button>
       </div>
-    </form>
+    </form>{% endif %}
   </div>
 
   <div class="card">

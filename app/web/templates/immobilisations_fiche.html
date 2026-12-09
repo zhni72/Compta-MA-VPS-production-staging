@@ -112,7 +112,7 @@
   <div class="card">
     <header><span>Constater la dotation ({{ comptes.dotation }} / {{ comptes.amortissement }})</span></header>
     <div class="body">
-      <form method="post" action="/immobilisations/{{ fiche.code }}/doter">
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/immobilisations/{{ fiche.code }}/doter">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
           <label for="exercice_dotation">Exercice</label>
@@ -120,7 +120,7 @@
                  value="{{ exercice }}" required style="min-width:120px">
         </div>
         <button type="submit" class="btn btn-primary">Comptabiliser la dotation</button>
-      </form>
+      </form>{% endif %}
       <p class="field-help" style="margin-top:8px">
         Écriture générée : débit {{ comptes.dotation }} / crédit {{ comptes.amortissement }},
         validée et numérotée. Une dotation déjà constatée est refusée.
@@ -131,7 +131,7 @@
   <div class="card">
     <header><span>Cession (sortie d'actif : 6513/6512 et 7513/7512)</span></header>
     <div class="body">
-      <form method="post" action="/immobilisations/{{ fiche.code }}/ceder">
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/immobilisations/{{ fiche.code }}/ceder">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="grid cols-2">
           <div class="field">
@@ -172,7 +172,7 @@
           </div>
         </div>
         <button type="submit" class="btn btn-primary">Enregistrer la cession</button>
-      </form>
+      </form>{% endif %}
     </div>
   </div>
 </div>
@@ -180,7 +180,7 @@
 <div class="card">
   <header><span>Mise au rebut (6513 — sortie sans contrepartie)</span></header>
   <div class="body">
-    <form method="post" action="/immobilisations/{{ fiche.code }}/rebut">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/immobilisations/{{ fiche.code }}/rebut">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
@@ -201,7 +201,7 @@
         </div>
       </div>
       <button type="submit" class="btn btn-primary">Enregistrer la mise au rebut</button>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 {% endif %}

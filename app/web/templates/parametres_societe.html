@@ -10,7 +10,7 @@
   </div>
   <div class="actions">
     <a class="btn" href="/parametres/exercices">Exercices</a>
-    <a class="btn" href="/parametres/utilisateurs">Utilisateurs</a>
+    {% if can_web_action(user, "admin") %}<a class="btn" href="/parametres/utilisateurs">Utilisateurs</a>{% endif %}
   </div>
 </div>
 
@@ -37,6 +37,7 @@
   <div class="card">
     <header><span>Identification légale (mentions obligatoires des factures)</span></header>
     <div class="body">
+    <fieldset {% if not can_web_action(user, "management") %}disabled{% endif %} style="border:0;padding:0;margin:0;min-width:0">
       <div class="form-grid cols-3">
         <div style="grid-column: span 2">
           <label for="name" class="required">Raison sociale</label>
@@ -128,9 +129,10 @@
           </label>
         </div>
       </div>
+    </fieldset>
     </div>
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Enregistrer la fiche société</button>
+      {% if can_web_action(user, "management") %}<button type="submit" class="btn btn-primary">Enregistrer la fiche société</button>{% endif %}
       <a class="btn" href="/">Tableau de bord</a>
     </div>
   </div>

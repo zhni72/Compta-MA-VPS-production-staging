@@ -80,7 +80,7 @@
 <div class="card">
   <header><span>Nouvelle fiche salarié</span></header>
   <div class="body">
-    <form method="post" action="/paie/salarie">
+    {% if can_web_action(user, "accounting") %}<form method="post" action="/paie/salarie">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="grid cols-3">
         <div class="field">
@@ -139,7 +139,7 @@
         </div>
       </div>
       <button type="submit" class="btn btn-primary">Créer le salarié</button>
-    </form>
+    </form>{% endif %}
   </div>
 </div>
 
@@ -147,17 +147,17 @@
   <div class="card">
     <header><span>Cycle de paie {{ periode }}</span></header>
     <div class="body">
-      <form method="post" action="/paie/preparer" class="inline">
+      {% if can_web_action(user, "accounting") %}<form method="post" action="/paie/preparer" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <button type="submit" class="btn btn-primary">Préparer (calculer)</button>
-      </form>
-      <form method="post" action="/paie/valider" class="inline">
+      </form>{% endif %}
+      {% if can_web_action(user, "management") %}<form method="post" action="/paie/valider" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <button type="submit" class="btn">Valider (écriture)</button>
-      </form>
-      <form method="post" action="/paie/payer">
+      </form>{% endif %}
+      {% if can_web_action(user, "management") %}<form method="post" action="/paie/payer">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="periode" value="{{ periode }}">
         <div class="field">
@@ -169,7 +169,7 @@
           </select>
         </div>
         <button type="submit" class="btn">Payer les salaires</button>
-      </form>
+      </form>{% endif %}
       {% if run and run.entry_id %}
       <p style="font-size:12px">
         Écriture de paie n° {{ run.entry_id }}

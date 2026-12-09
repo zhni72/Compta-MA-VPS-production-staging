@@ -10,7 +10,7 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/immobilisations/nouvelle">+ Immobilisation</a>
+    {% if can_web_action(user, "accounting") %}<a class="btn btn-primary" href="/immobilisations/nouvelle">+ Immobilisation</a>{% endif %}
     <a class="btn" href="/immobilisations/etats?year={{ exercice }}">États</a>
     <a class="btn" href="/immobilisations/etat/pdf?year={{ exercice }}">⬇ État PDF</a>
     <a class="btn" href="/immobilisations/cessions/pdf?year={{ exercice }}">⬇ Cessions PDF</a>
@@ -111,7 +111,7 @@
         <tr>
           <td colspan="10" class="empty">
             Aucune immobilisation enregistrée.
-            <a href="/immobilisations/nouvelle">Créer une fiche d'immobilisation</a>.
+            {% if can_web_action(user, "accounting") %}<a href="/immobilisations/nouvelle">Créer une fiche d'immobilisation</a>{% endif %}.
           </td>
         </tr>
         {% endfor %}

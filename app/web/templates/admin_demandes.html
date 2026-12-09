@@ -9,7 +9,7 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn" href="/parametres/utilisateurs">Utilisateurs</a>
+    {% if can_web_action(user, "admin") %}<a class="btn" href="/parametres/utilisateurs">Utilisateurs</a>{% endif %}
   </div>
 </div>
 
@@ -41,20 +41,20 @@
   <div class="body tight table-wrap">
     <table class="data">
       <thead>
-        <tr><th>ID</th><th>Demandeur</th><th>Société</th><th>E-mail</th><th>Parcours</th><th>Statut</th><th>Décision</th></tr>
+        <tr><th>ID / dépôt (UTC)</th><th>Demandeur</th><th>Société</th><th>E-mail</th><th>Parcours</th><th>Statut</th><th>Décision</th></tr>
       </thead>
       <tbody>
         {% for d in demandes %}
         <tr>
-          <td>{{ d.id }}</td>
+          <td>{{ d.id }}<br><span class="field-help">{{ d.created_at.strftime("%d/%m/%Y %H:%M") if d.created_at else "—" }}</span></td>
           <td>{{ d.first_name }} {{ d.last_name }}{% if d.phone %}<br><span class="field-help">{{ d.phone }}</span>{% endif %}</td>
           <td>{{ d.company_name }}<br><span class="field-help">{{ d.motif }}</span></td>
           <td class="code">{{ d.email }}</td>
-          <td>{{ d.kind }}</td>
-          <td><span class="badge badge-blue">{{ d.status }}</span></td>
+          <td>{{ kind_labels.get(d.kind, d.kind) }}</td>
+          <td><span class="badge badge-blue">{{ "Compte activé" if d.created_user_id else statut_labels.get(d.status, d.status) }}</span></td>
           <td style="white-space:normal; min-width:280px">
             {% if d.status == 'en_attente' %}
-            <form method="post" action="/admin/demandes/{{ d.id }}/valider" style="margin-bottom:6px">
+            {% if can_web_action(user, "admin") %}<form method="post" action="/admin/demandes/{{ d.id }}/valider" style="margin-bottom:6px">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <div>
                 {% if d.kind == 'demo_prospect' %}
@@ -76,21 +76,20 @@
               <div>
                 {% for c in dossiers %}
                 <label style="font-weight:400; display:inline-block; margin-right:8px">
-                  <input type="checkbox" name="dossiers" value="{{ c.id }}" style="width:auto"> {{ c.name[:28] }}
+                  <input type="checkbox" name="dossiers" value="{{ c.id }}" style="width:auto"> {{ c.name }}
                 </label>
                 {% endfor %}
                 {% if dossiers_autorises %}
-                <div class="field-help">Parcours public limité aux dossiers configurés
-                  (PUBLIC_SIGNUP_COMPANY_IDS) ; les autres sont refusés côté serveur.</div>
+                <div class="field-help">Seuls les dossiers autorisés pour le parcours public sont proposés.</div>
                 {% endif %}
               </div>
               <button type="submit" class="btn btn-small btn-success">Valider + inviter (24 h)</button>
-            </form>
-            <form method="post" action="/admin/demandes/{{ d.id }}/refuser">
+            </form>{% endif %}
+            {% if can_web_action(user, "admin") %}<form method="post" action="/admin/demandes/{{ d.id }}/refuser">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="text" name="motif" placeholder="Motif du refus (≥ 10 car.)" required minlength="10" style="width:200px">
               <button type="submit" class="btn btn-small btn-danger">Refuser</button>
-            </form>
+            </form>{% endif %}
             {% elif d.created_user_id %}
             <span class="field-help">Compte #{{ d.created_user_id }} créé</span>
             {% elif d.motif_refus %}

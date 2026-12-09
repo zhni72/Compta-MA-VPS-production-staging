@@ -43,6 +43,7 @@
   </form>
 </div>
 
+{% if not mfa_required_all %}
 <div class="card">
   <header><span>Désactiver le second facteur</span></header>
   <form method="post" action="/mfa/desactiver"
@@ -58,4 +59,5 @@
     </div>
   </form>
 </div>
+{% else %}<p class="hint">La double authentification est obligatoire pour ce compte. Contactez l’administrateur en cas de perte du facteur.</p>{% endif %}
 {% endblock %}

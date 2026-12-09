@@ -9,10 +9,10 @@
     </div>
   </div>
   <div class="actions">
-    <a class="btn btn-primary"
+    {% if can_web_action(user, "sales") %}<a class="btn btn-primary"
        href="/factures/nouvelle?type={{ 'achat' if tiers.kind == 'fournisseur' else 'vente' }}">
       + Nouvelle facture
-    </a>
+    </a>{% endif %}
     <a class="btn" href="/tiers?kind={{ tiers.kind }}">Retour</a>
   </div>
 </div>

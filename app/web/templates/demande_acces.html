@@ -60,6 +60,7 @@
         </div>
         <div class="field">
           <label for="motif_cle" class="required">Motif de la demande</label>
+          <p class="field-help">Le motif ne modifie pas les droits : le parcours prospect reste en lecture seule.</p>
           <select id="motif_cle" name="motif_cle" required>
             {% for cle, libelle in motifs.items() %}
             <option value="{{ cle }}">{{ libelle }}</option>

@@ -980,10 +980,15 @@ class TestLectureSeuleSansEcriture:
             if not methodes & {"POST", "PUT", "PATCH", "DELETE"}:
                 continue
             chemin = getattr(route, "path", "")
-            if chemin.startswith("/api") or chemin in ("/connexion",):
+            if chemin.startswith("/api") or chemin in (
+                "/connexion", "/deconnexion", "/demande-acces", "/verifier-email", "/invitation",
+                "/mot-de-passe-oublie", "/reinitialiser", "/mfa/enroler/autoriser",
+                "/mfa/enroler/confirmer", "/mfa/codes/renouveler", "/mfa/verifier",
+                "/mfa/recuperation", "/mfa/desactiver", "/sessions/{jti}/revoquer",
+            ):
                 continue
             dependances = getattr(getattr(route, "dependant", None), "dependencies", [])
-            if any(getattr(d, "call", None) is exiger_ecriture for d in dependances):
+            if any(getattr(d, "call", None) is exiger_ecriture or "exiger_action.<locals>.dependency" in getattr(getattr(d, "call", None), "__qualname__", "") for d in dependances):
                 continue
             source = inspect.getsource(getattr(route, "endpoint"))
             if "role_codes" in source:
@@ -1001,7 +1006,9 @@ class TestLectureSeuleSansEcriture:
             if not methodes & {"POST", "PUT", "PATCH", "DELETE"}:
                 continue
             chemin = getattr(route, "path", "")
-            if not chemin.startswith("/api") or chemin == "/api/auth/token":
+            if not chemin.startswith("/api") or chemin in (
+                "/api/auth/token", "/api/auth/mfa/verify", "/api/auth/mfa/recover",
+            ):
                 continue
             dependances = getattr(getattr(route, "dependant", None), "dependencies", [])
             if any("require_roles" in getattr(getattr(d, "call", None), "__qualname__", "")
@@ -1047,8 +1054,7 @@ class TestLectureSeuleSansEcriture:
         _connecter(client, "demo04.lecteur@test.ma")
         reponse = client.post(f"/factures/{facture.id}/{action}", data=donnees,
                               follow_redirects=False)
-        assert reponse.status_code == 303, f"{action} -> {reponse.status_code}"
-        assert "level=error" in reponse.headers.get("location", "")
+        assert reponse.status_code == 403, f"{action} -> {reponse.status_code}"
         db.refresh(facture)
         assert facture.status == "draft"
 
@@ -1064,7 +1070,7 @@ class TestLectureSeuleSansEcriture:
                                 ("annuler", {"reason": "test"})):
             reponse = client.post(f"/factures/{facture.id}/{action}", data=donnees,
                                   follow_redirects=False)
-            assert reponse.status_code == 303, f"{action} -> {reponse.status_code}"
+            assert reponse.status_code == 403, f"{action} -> {reponse.status_code}"
         assert self._instantane(db, ctx) == avant
         db.refresh(facture)
         assert facture.status == "draft"

@@ -163,7 +163,7 @@ def get_piste_ecriture(
         raise http_error(AccountingError(f"Ecriture {entry_id} introuvable"))
     piste = piste_ecriture(db, entry)
     piste["ecritures_liees"] = ecritures_de_la_piece(
-        db, source=entry.source, source_id=entry.source_id or 0
+        db, company_id=company.id, source=entry.source, source_id=entry.source_id or 0
     )
     return piste
 
