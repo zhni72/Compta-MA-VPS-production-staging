@@ -6,6 +6,20 @@
   <title>{% block page_title %}{{ title }}{% endblock %} — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
   {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
+  <style>
+    .personal-menu { position: relative; color: #fff; flex: 0 0 auto; }
+    .personal-menu > summary { display: flex; align-items: center; gap: .5rem; cursor: pointer; padding: .4rem .6rem; border: 1px solid transparent; border-radius: 5px; list-style: none; }
+    .personal-menu > summary::-webkit-details-marker { display: none; }
+    .personal-menu > summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    .personal-menu[open] > summary { border-color: #92b2c6; }
+    .personal-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1100; width: min(280px, calc(100vw - 24px)); padding: 6px; background: #fff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 42, 61, .18); }
+    .personal-menu-panel a, .personal-menu-panel button { display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 4px; background: transparent; color: #142d4e; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+    .personal-menu-panel a:hover, .personal-menu-panel button:hover { background: #edf3f7; }
+    .personal-menu-panel a:focus-visible, .personal-menu-panel button:focus-visible { outline: 2px solid #087f78; outline-offset: -2px; }
+    .personal-menu-panel form { margin: 4px 0 0; padding-top: 4px; border-top: 1px solid #e2e8f0; }
+    .personal-menu-panel .personal-divider { border-top: 1px solid #e2e8f0; margin: 4px 0; }
+    @media (max-width: 640px) { .personal-menu > summary { max-width: 45vw; } .personal-menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .personal-menu > summary .badge { display: none; } .personal-menu-panel { position: fixed; top: auto; right: 12px; } }
+  </style>
   {% block head_extra %}{% endblock %}
 </head>
 <body>
@@ -21,16 +35,34 @@
   <div class="spacer"></div>
   <div class="user">
     {% if user %}
-      <span>{{ user.full_name }}</span>
-      {# LAC-IAM-HOTFIX-01 : nom de variable explicite. Un `{% set %}` racine
-         (hors bloc) écrit dans le contexte Jinja et masquerait toute variable
-         homonyme passée par `render()` aux blocs enfants. #}
       {% set codes_roles = user.role_codes | list %}
-      {% if codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
+      {% if personal_menu_available is not defined or personal_menu_available %}
+      <details class="personal-menu" id="personal-menu">
+        <summary aria-label="Menu personnel de {{ user.full_name }}">
+          <span class="personal-menu-name">{{ user.full_name }}</span>
+          {% if codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
+          <span aria-hidden="true">▾</span>
+        </summary>
+        <nav class="personal-menu-panel" aria-label="Espace personnel">
+          <a href="/mon-compte">Mon profil</a>
+          <a href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a>
+          <div class="personal-divider"></div>
+          <a href="/mfa/enroler">Double authentification</a>
+          <a href="/mfa/codes">Codes de secours</a>
+          <a href="/sessions">Mes sessions</a>
+          <form method="post" action="/deconnexion">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="logout-btn" title="Fermer la session">Déconnexion</button>
+          </form>
+        </nav>
+      </details>
+      {% else %}
+      <span>{{ user.full_name }}</span>
       <form method="post" action="/deconnexion" class="logout-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="logout-btn" title="Fermer la session">Déconnexion</button>
+        <button type="submit" class="logout-btn">Déconnexion</button>
       </form>
+      {% endif %}
     {% endif %}
   </div>
 </header>
@@ -140,6 +172,17 @@
 </div>
 <script>
   (function () {
+    var personal = document.getElementById('personal-menu');
+    if (personal) {
+      document.addEventListener('click', function (event) {
+        if (personal.open && !personal.contains(event.target)) { personal.open = false; }
+      });
+      personal.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && personal.open) {
+          personal.open = false; personal.querySelector('summary').focus();
+        }
+      });
+    }
     var menu = document.querySelector('.sidebar');
     if (!menu) { return; }
     var etats = {};

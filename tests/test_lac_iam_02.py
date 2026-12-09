@@ -155,7 +155,9 @@ class TestS02CodesOptIn:
             RecoveryCode.user_id == ctx["user"].id
         ).count() == 0
         page = client.get("/mfa/enroler")
-        assert "facultatifs" in page.text  # invitation opt-in, pas de codes imposés
+        assert "Aucun code de secours actif" not in page.text
+        assert 'action="/mfa/codes/renouveler"' not in page.text
+        assert 'href="/mfa/codes"' in page.text  # accès volontaire via le menu
 
     def test_generation_sur_demande_exige_mot_de_passe_et_totp(self, client, db: Session, ctx):
         _connecter(client)  # session pleine AVANT l'enrôlement

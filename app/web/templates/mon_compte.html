@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><h1>Mon profil</h1><div class="breadcrumb"><a href="/">Accueil</a> &middot; Espace personnel</div></div></div>
+<div class="card">
+  <header><span>Informations personnelles</span></header>
+  <div class="body">
+    <p><strong>Nom :</strong> {{ user.full_name }}</p>
+    <p><strong>Adresse e-mail :</strong> {{ user.email }}</p>
+    <p><strong>Profil :</strong> {% if user.is_superadmin %}Superadministrateur{% else %}{% for role in user.role_codes | sort %}{{ ROLE_LABELS_WEB.get(role, role) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p>
+  </div>
+  <div class="form-actions"><a class="btn" href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a><a class="btn" href="/mfa/enroler">Double authentification</a><a class="btn" href="/sessions">Mes sessions</a></div>
+</div>
+{% endblock %}

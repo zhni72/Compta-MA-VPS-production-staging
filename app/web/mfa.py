@@ -120,6 +120,7 @@ def page_enrolement(
             request, "mfa_statut.html", user=user, company=company,
             title="Double authentification", active="",
             confirme_le=enrolement.confirmed_at, codes_restants=len(codes_restants),
+            show_recovery=False,
         )
     # LAC-IAM-02 §S04 : après une réinitialisation administrative, aucun QR code
     # n'est délivré avant la saisie du code d'autorisation (usage unique).
@@ -127,7 +128,7 @@ def page_enrolement(
     if autorisation is not None:
         return _sans_cache(render(
             request, "mfa_autorisation.html", user=user, company=company,
-            title="Ré-enrôlement autorisé", active="",
+            title="Ré-enrôlement autorisé", active="", personal_menu_available=False,
             expire_le=autorisation["expires_at"],
             minutes_restantes=max(1, autorisation["expires_in_seconds"] // 60),
         ))
@@ -141,7 +142,7 @@ def page_enrolement(
         )
         return _sans_cache(render(
             request, "mfa_autorisation.html", user=user, company=company,
-            title="Autorisation expirée", active="", expiree=True,
+            title="Autorisation expirée", active="", expiree=True, personal_menu_available=False,
             expire_le=None, minutes_restantes=0,
         ))
     # Secret d'enrôlement : réutilisé s'il existe (QR stable), sinon créé.
@@ -173,7 +174,7 @@ def page_enrolement(
     qr_b64 = base64.b64encode(totp_service.qr_png_bytes(url)).decode("ascii")
     return _sans_cache(render(
         request, "mfa_enroler.html", user=user, company=company,
-        title="Activer la double authentification", active="",
+        title="Activer la double authentification", active="", personal_menu_available=False,
         qr_data_uri=f"data:image/png;base64,{qr_b64}", secret_manuel=secret_b32,
     ))
 
@@ -297,8 +298,7 @@ def confirmer_enrolement(
     )
     reponse = _rediriger(
         "/",
-        "Second facteur activé. Pensez à générer des codes de secours depuis "
-        "votre page Sécurité.",
+        "Votre double authentification a été activée avec succès.",
     )
     clear_mfa_pending_cookie(reponse)
     login_user(reponse, jeton)
@@ -329,6 +329,7 @@ def page_codes_secours(
         request, "mfa_statut.html", user=user, company=company,
         title="Double authentification", active="",
         confirme_le=enrolement.confirmed_at, codes_restants=len(restants),
+        show_recovery=True,
     ))
 
 
@@ -571,6 +572,19 @@ def desactiver(
     db.commit()
     logger.info("mfa.desactiver succès user_id=%s", user.id)
     return _rediriger("/mfa/enroler", "Second facteur désactivé.", "info")
+
+
+@router.get("/mon-compte", response_class=HTMLResponse)
+def page_mon_compte(
+    request: Request,
+    user: User = Depends(get_web_user),
+    company: Company | None = Depends(get_web_company),
+) -> HTMLResponse:
+    """Profil personnel : uniquement l'identité de la session authentifiée."""
+    return _sans_cache(render(
+        request, "mon_compte.html", user=user, company=company,
+        title="Mon profil", active="",
+    ))
 
 
 @router.get("/sessions", response_class=HTMLResponse)
