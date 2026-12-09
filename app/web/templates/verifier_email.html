@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Confirmer mon e-mail — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <header>
+      <h1>{{ app_name }}</h1>
+      <p>Confirmation de votre adresse e-mail</p>
+    </header>
+    <div class="body">
+      <p>{% if prenom %}Bonjour {{ prenom }},{% endif %}</p>
+      <p>Confirmez votre adresse pour transmettre votre demande d'accès à
+         l'administrateur. Ce clic est nécessaire : il empêche qu'un lien reçu
+         soit validé à votre insu.</p>
+      <form method="post" action="/verifier-email">
+        <input type="hidden" name="token" value="{{ token }}">
+        {# Preuve CSRF liée au jeton du lien (pas de session) : nom de champ
+           standard pour que tout POST reste couvert par le contrôle CSRF. #}
+        <input type="hidden" name="csrf_token" value="{{ csrf_public }}">
+        <button type="submit" class="btn btn-primary">Confirmer mon e-mail</button>
+      </form>
+    </div>
+    <footer>Lien valable 24 heures, à usage unique.</footer>
+  </div>
+</div>
+</body>
+</html>

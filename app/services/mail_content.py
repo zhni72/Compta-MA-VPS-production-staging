@@ -8,6 +8,8 @@ Liens construits depuis `PUBLIC_BASE_URL` approuvée (`mailer.public_url`).
 
 from __future__ import annotations
 
+from html import escape as _escape
+
 from app.services.mailer import public_url
 
 _STYLE = (
@@ -29,8 +31,19 @@ _PIED_TEXTE = (
 )
 
 
+def _e(valeur: object) -> str:
+    """Échappe une donnée dynamique insérée dans le corps HTML (IAM-R06).
+
+    Toute valeur d'origine externe (prénom, motif, libellé, date, lien) passe
+    par cette fonction avant interpolation : un contenu saisi par un demandeur
+    ne peut donc injecter ni balise, ni attribut, ni lien dans un e-mail. Les
+    variantes texte restent brutes (aucune interprétation HTML).
+    """
+    return _escape("" if valeur is None else str(valeur), quote=True)
+
+
 def _html(titre: str, corps: str) -> str:
-    return f"<div style='{_STYLE}'><h2>{titre}</h2>{corps}{_PIED}</div>"
+    return f"<div style='{_STYLE}'><h2>{_e(titre)}</h2>{corps}{_PIED}</div>"
 
 
 def verification_email(prenom: str, token: str) -> tuple[str, str, str]:
@@ -44,9 +57,9 @@ def verification_email(prenom: str, token: str) -> tuple[str, str, str]:
         f"{_PIED_TEXTE}"
     )
     html = _html("Vérifiez votre adresse e-mail",
-                 f"<p>Bonjour {prenom},</p><p>Merci de confirmer votre adresse pour "
+                 f"<p>Bonjour {_e(prenom)},</p><p>Merci de confirmer votre adresse pour "
                  f"votre demande d'accès (lien valable 24 heures)&nbsp;:</p>"
-                 f"<p><a style='{_BOUTON}' href='{lien}'>Vérifier mon e-mail</a></p>"
+                 f"<p><a style='{_BOUTON}' href='{_e(lien)}'>Vérifier mon e-mail</a></p>"
                  f"<p>Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.</p>")
     return objet, texte, html
 
@@ -60,10 +73,11 @@ def demande_confirmee(prenom: str) -> tuple[str, str, str]:
         f"invitation par e-mail en cas d'approbation.{_PIED_TEXTE}"
     )
     html = _html("Demande bien reçue",
-                 f"<p>Bonjour {prenom},</p><p>Votre adresse est vérifiée et votre "
+                 f"<p>Bonjour {_e(prenom)},</p><p>Votre adresse est vérifiée et votre "
                  f"demande est transmise à l'administrateur. Vous recevrez une "
                  f"invitation en cas d'approbation.</p>")
     return objet, texte, html
+
 
 
 def invitation(prenom: str, token: str, role_label: str) -> tuple[str, str, str]:
@@ -76,9 +90,9 @@ def invitation(prenom: str, token: str, role_label: str) -> tuple[str, str, str]
         f"minimum) via ce lien valable 24 heures :\n{lien}{_PIED_TEXTE}"
     )
     html = _html("Votre invitation d'accès",
-                 f"<p>Bonjour {prenom},</p><p>Votre demande est approuvée "
-                 f"(profil : {role_label}). Définissez votre mot de passe (15 caractères "
-                 f"minimum)&nbsp;:</p><p><a style='{_BOUTON}' href='{lien}'>Activer mon compte</a></p>")
+                 f"<p>Bonjour {_e(prenom)},</p><p>Votre demande est approuvée "
+                 f"(profil : {_e(role_label)}). Définissez votre mot de passe (15 caractères "
+                 f"minimum)&nbsp;:</p><p><a style='{_BOUTON}' href='{_e(lien)}'>Activer mon compte</a></p>")
     return objet, texte, html
 
 
@@ -91,8 +105,8 @@ def demande_refusee(prenom: str, motif: str) -> tuple[str, str, str]:
         f"situation évolue.{_PIED_TEXTE}"
     )
     html = _html("Suite de votre demande",
-                 f"<p>Bonjour {prenom},</p><p>Votre demande n'a pas pu aboutir. "
-                 f"Motif : {motif}</p><p>Vous pouvez déposer une nouvelle demande si "
+                 f"<p>Bonjour {_e(prenom)},</p><p>Votre demande n'a pas pu aboutir. "
+                 f"Motif : {_e(motif)}</p><p>Vous pouvez déposer une nouvelle demande si "
                  f"votre situation évolue.</p>")
     return objet, texte, html
 
@@ -108,9 +122,9 @@ def reinitialisation(prenom: str, token: str) -> tuple[str, str, str]:
         f"administrateur.{_PIED_TEXTE}"
     )
     html = _html("Réinitialisation du mot de passe",
-                 f"<p>Bonjour {prenom},</p><p>Une réinitialisation a été demandée "
+                 f"<p>Bonjour {_e(prenom)},</p><p>Une réinitialisation a été demandée "
                  f"(lien valable 30 minutes, usage unique)&nbsp;:</p>"
-                 f"<p><a style='{_BOUTON}' href='{lien}'>Choisir un nouveau mot de passe</a></p>"
+                 f"<p><a style='{_BOUTON}' href='{_e(lien)}'>Choisir un nouveau mot de passe</a></p>"
                  f"<p>Si vous n'êtes pas à l'origine de cette demande, ignorez ce "
                  f"message et prévenez votre administrateur.</p>")
     return objet, texte, html
@@ -124,7 +138,7 @@ def changement_sensible(prenom: str, detail: str) -> tuple[str, str, str]:
         f"changement, contactez immédiatement votre administrateur.{_PIED_TEXTE}"
     )
     html = _html("Sécurité de votre compte",
-                 f"<p>Bonjour {prenom},</p><p>{detail}</p><p>Si vous n'êtes pas à "
+                 f"<p>Bonjour {_e(prenom)},</p><p>{_e(detail)}</p><p>Si vous n'êtes pas à "
                  f"l'origine de ce changement, contactez immédiatement votre "
                  f"administrateur.</p>")
     return objet, texte, html
@@ -138,7 +152,7 @@ def expiration(prenom: str, date_fin: str) -> tuple[str, str, str]:
         f"votre administrateur pour un renouvellement.{_PIED_TEXTE}"
     )
     html = _html("Expiration de votre accès",
-                 f"<p>Bonjour {prenom},</p><p>Votre accès expire le {date_fin}. "
+                 f"<p>Bonjour {_e(prenom)},</p><p>Votre accès expire le {_e(date_fin)}. "
                  f"Contactez votre administrateur pour un renouvellement.</p>")
     return objet, texte, html
 
@@ -152,7 +166,56 @@ def alerte_securite(prenom: str, detail: str) -> tuple[str, str, str]:
         f"{_PIED_TEXTE}"
     )
     html = _html("Alerte de sécurité",
-                 f"<p>Bonjour {prenom},</p><p>{detail}</p><p>Si vous ne reconnaissez "
+                 f"<p>Bonjour {_e(prenom)},</p><p>{_e(detail)}</p><p>Si vous ne reconnaissez "
                  f"pas cette activité, changez votre mot de passe et prévenez votre "
                  f"administrateur.</p>")
+    return objet, texte, html
+
+
+def notification_administrative(
+    reference: str, parcours: str, statut: str
+) -> tuple[str, str, str]:
+    """Notification administrative minimale (IAM-R01).
+
+    Contenu volontairement limité : référence technique de la demande, parcours,
+    statut et lien vers l'administration AUTHENTIFIÉE. Aucune donnée personnelle
+    du demandeur (nom, e-mail, téléphone, motif) ne transite par ce message.
+    """
+    lien = public_url("/admin/demandes")
+    objet = "LACOMPTA — Demande d'accès à examiner"
+    texte = (
+        f"Une demande d'accès a évolué.\n\nRéférence : {reference}\n"
+        f"Parcours : {parcours}\nStatut : {statut}\n\n"
+        f"Administration (authentification requise) : {lien}{_PIED_TEXTE}"
+    )
+    html = _html("Demande d'accès à examiner",
+                 f"<p>Une demande d'accès a évolué.</p>"
+                 f"<p>Référence&nbsp;: {_e(reference)}<br>"
+                 f"Parcours&nbsp;: {_e(parcours)}<br>Statut&nbsp;: {_e(statut)}</p>"
+                 f"<p><a style='{_BOUTON}' href='{_e(lien)}'>Ouvrir l'administration</a></p>"
+                 f"<p>Authentification requise : ce message ne contient aucun jeton.</p>")
+    return objet, texte, html
+
+
+def activation_confirmee(
+    prenom: str, role_label: str, acces_jusquau: str
+) -> tuple[str, str, str]:
+    """Confirmation d'activation du compte (IAM-R05).
+
+    Émise APRÈS la création effective du compte, dans la même transaction :
+    aucun message n'est mis en file si l'activation échoue. Rappelle le profil
+    accordé et la date de fin d'accès (ou l'absence d'expiration).
+    """
+    objet = "LACOMPTA — Votre compte est activé"
+    texte = (
+        f"Bonjour {prenom},\n\nVotre compte LACOMPTA est activé "
+        f"(profil : {role_label}). Accès jusqu'au : {acces_jusquau}.\n\n"
+        f"Connectez-vous depuis la page de connexion ; en cas de doute sur cette "
+        f"activation, prévenez immédiatement votre administrateur.{_PIED_TEXTE}"
+    )
+    html = _html("Votre compte est activé",
+                 f"<p>Bonjour {_e(prenom)},</p><p>Votre compte est activé "
+                 f"(profil : {_e(role_label)}). Accès jusqu'au : {_e(acces_jusquau)}.</p>"
+                 f"<p>Connectez-vous depuis la page de connexion ; en cas de doute sur "
+                 f"cette activation, prévenez immédiatement votre administrateur.</p>")
     return objet, texte, html

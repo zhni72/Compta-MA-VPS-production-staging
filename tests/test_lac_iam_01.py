@@ -592,7 +592,9 @@ class TestCycleDeVie:
                               data={**DEMANDE_FORM, "site_web": "bot"})
         assert reponse.status_code == 200  # même page, aucune demande créée
 
-    def test_parcours_complet_prospect(self, client, db: Session, ctx: dict):
+    def test_parcours_complet_prospect(self, client, db: Session, ctx: dict, monkeypatch):
+        from app.core.config import settings as formation_settings
+        monkeypatch.setattr(formation_settings, "public_formation_enabled", True)
         mailer.clear_simulation()
         assert client.get("/demande-acces").status_code == 200
         reponse = client.post("/demande-acces", data=dict(DEMANDE_FORM))
@@ -1009,6 +1011,11 @@ class TestIsolationExposition:
 # Migration IAM : cycle complet sur copie isolée (upgrade/downgrade/upgrade)
 # ---------------------------------------------------------------------------
 class TestMigrationIam:
+    # Revision portant le schema IAM : cible **explicite** des upgrades, afin que
+    # ce test reste valable quand des migrations posterieures s'ajoutent a `head`
+    # (un `downgrade -1` depuis `head` ne revient plus forcement sur l'IAM).
+    REVISION_IAM = "e4f1a2b3c5d6"
+
     def test_cycle_upgrade_downgrade(self, tmp_path, monkeypatch):
         from alembic import command
         from alembic.config import Config
@@ -1022,7 +1029,7 @@ class TestMigrationIam:
         monkeypatch.setattr(settings, "migration_database_url", None, raising=False)
         cfg = Config("alembic.ini")
         cfg.set_main_option("sqlalchemy.url", url_tmp)
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, self.REVISION_IAM)
         noms = set(inspect(create_engine(f"sqlite:///{cible.as_posix()}")).get_table_names())
         for table in ("user_sessions", "user_totp", "recovery_codes",
                       "password_reset_tokens", "rate_counters", "account_requests",

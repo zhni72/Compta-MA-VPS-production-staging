@@ -33,6 +33,7 @@ from app.models import (
     DEMANDE_KIND_FORMATION,
     DEMANDE_KIND_LIVE,
     DEMANDE_KIND_PROSPECT,
+    DEMANDE_STATUT_LABELS,
     AccountRequest,
     Company,
     PasswordResetToken,
@@ -46,6 +47,8 @@ from app.services.mailer import flush_outbox, queue_email, valid_email
 from app.services.sessions import revoke_all_user_sessions
 from app.web.deps import (
     NotAuthorized,
+    csrf_public_valide,
+    csrf_token_public,
     get_web_company,
     get_web_user,
     render,
@@ -62,6 +65,11 @@ MOTIF_LABELS = {
     "evaluation": "Évaluation avant décision",
     "partenariat": "Partenariat (cabinet, intégrateur)",
     "autre": "Autre motif",
+}
+KIND_LABELS = {
+    DEMANDE_KIND_PROSPECT: "DEMO prospect (lecture seule)",
+    DEMANDE_KIND_FORMATION: "DEMO formation",
+    DEMANDE_KIND_LIVE: "Compte client",
 }
 
 
@@ -98,10 +106,53 @@ def _chasse_postale(db: Session) -> None:
 
 
 def _kinds_publics() -> list[str]:
-    kinds = [DEMANDE_KIND_PROSPECT, DEMANDE_KIND_FORMATION]
+    """Parcours d'inscription réellement ouverts (IAM-R07).
+
+    - DEMO prospect : toujours ouvert (dossier DEMO dédié, lecture seule) ;
+    - DEMO formation : UNIQUEMENT si `PUBLIC_FORMATION_ENABLED` est vrai — ce
+      parcours partage un dossier fictif avec d'autres stagiaires et n'est donc
+      pas exposé par défaut ;
+    - client (LIVE) : gouverné par `LIVE_SIGNUP_ENABLED`.
+    """
+    kinds = [DEMANDE_KIND_PROSPECT]
+    if settings.public_formation_enabled:
+        kinds.append(DEMANDE_KIND_FORMATION)
     if settings.live_signup_enabled:
         kinds.append(DEMANDE_KIND_LIVE)
     return kinds
+
+
+def _notifier_admin(db: Session, demande: AccountRequest, statut: str) -> None:
+    """Notification administrative OPT-IN (IAM-R01).
+
+    Émise seulement si `ADMIN_NOTIFICATION_EMAIL` est configuré : sans
+    destinataire aucun message n'est mis en file (aucune adresse par défaut
+    codée en dur, l'ouverture publique reste donc bloquée par le validateur de
+    configuration). Contenu minimal : référence, parcours, statut et lien vers
+    l'administration authentifiée — aucune donnée personnelle du demandeur.
+    """
+    destinataire = (settings.admin_notification_email or "").strip()
+    if not settings.admin_notification_active or not destinataire:
+        return
+    if not valid_email(destinataire):
+        # Une adresse mal formée ne doit jamais faire échouer une demande
+        # publique : on n'émet rien (fail-safe) et on trace pour l'exploitant.
+        logger.warning("comptes.notif-admin.adresse-invalide")
+        return
+    objet, texte, html = mail_content.notification_administrative(
+        f"demande #{demande.id}",
+        KIND_LABELS.get(demande.kind, demande.kind),
+        "Compte activé" if statut == "compte_active" else DEMANDE_STATUT_LABELS.get(statut, statut),
+    )
+    queue_email(
+        db,
+        to_email=destinataire,
+        subject=objet,
+        body_text=texte,
+        body_html=html,
+        kind="admin_notification",
+        dedupe_key=f"admin-notif-{demande.id}-{statut}",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -133,9 +184,12 @@ def deposer_demande(
     if site_web.strip():
         logger.warning("comptes.honeypot ip=%s", get_client_ip(request))
         return render(request, "demande_recue.html", title="Demande reçue")
-    if kind == DEMANDE_KIND_LIVE and not settings.live_signup_enabled:
+    # IAM-R07 : tout parcours fermé (formation par défaut, client si désactivé)
+    # ou inconnu est refusé AVANT toute écriture. Le formulaire est un simple
+    # confort : l'autorisation est vérifiée ici, côté serveur.
+    if kind not in _kinds_publics():
         reponse = render(request, "erreur.html", title="Indisponible", code=404,
-                         message="Les demandes de comptes clients sont fermées.")
+                         message="Ce parcours d'inscription est fermé.")
         reponse.status_code = 404
         return reponse
     refus_abus = _anti_abus(db, request)
@@ -187,18 +241,62 @@ def deposer_demande(
 
 
 @router.get("/verifier-email", response_class=HTMLResponse)
-def verifier_email(request: Request, token: str = "", db: Session = Depends(get_db)):
+def page_verifier_email(request: Request, token: str = "", db: Session = Depends(get_db)):
+    """Affiche la confirmation SANS aucun effet (IAM-R06).
+
+    Ce GET est la cible du lien reçu par e-mail : les pré-lectures des
+    messageries et des antivirus le visitent automatiquement. Il ne consomme
+    donc ni le jeton, ni ne change le statut, ni n'envoie d'e-mail. La
+    confirmation exige un POST porteur de la preuve CSRF liée au jeton.
+    """
+    demande = parcours.demande_par_jeton_verification(db, token)
+    etat = parcours.etat_verification(demande)
+    if etat in ("invalide", "indisponible"):
+        reponse = render(request, "erreur.html", title="Lien invalide", code=400,
+                         message="Lien de vérification invalide ou déjà utilisé.")
+        reponse.status_code = 400
+        return reponse
+    if etat == "deja_verifiee":
+        return render(request, "demande_recue.html", title="E-mail vérifié", verifiee=True)
+    if etat == "expire":
+        reponse = render(request, "erreur.html", title="Lien expiré", code=400,
+                         message="Lien expiré : déposez une nouvelle demande.")
+        reponse.status_code = 400
+        return reponse
+    return render(request, "verifier_email.html", title="Confirmer mon e-mail",
+                  token=token, csrf_public=csrf_token_public(token),
+                  prenom=(demande.first_name if demande else ""))
+
+
+@router.post("/verifier-email", response_class=HTMLResponse)
+def confirmer_email(
+    request: Request,
+    token: str = Form(...),
+    csrf_token: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """Consomme le jeton (usage unique) après preuve CSRF liée au lien."""
+    if not csrf_public_valide(token, csrf_token):
+        logger.warning("comptes.verification.csrf ip=%s", get_client_ip(request))
+        reponse = render(request, "erreur.html", title="Lien invalide", code=400,
+                         message="Formulaire expiré : rouvrez le lien reçu par e-mail.")
+        reponse.status_code = 400
+        return reponse
     try:
-        demande = parcours.verifier_email(db, token)
+        demande, effectue = parcours.verifier_email_avec_effet(db, token)
     except AccountFlowError as exc:
         reponse = render(request, "erreur.html", title="Lien invalide", code=400,
                          message=str(exc))
         reponse.status_code = 400
         return reponse
+    if not effectue:
+        # Rejeu : aucun effet, donc aucun e-mail (ni demandeur, ni admin).
+        return render(request, "demande_recue.html", title="E-mail vérifié", verifiee=True)
     objet, texte, html = mail_content.demande_confirmee(demande.first_name)
     queue_email(db, to_email=demande.email, subject=objet, body_text=texte,
                 body_html=html, kind="demande_confirmee",
                 dedupe_key=f"conf-demande-{demande.id}")
+    _notifier_admin(db, demande, demande.status)  # IAM-R01 : opt-in, sans PII
     log_action(db, action="ACCOUNT_EMAIL_VERIFIED", entity="AccountRequest",
                entity_id=demande.id, ip_address=get_client_ip(request))
     db.commit()
@@ -256,10 +354,22 @@ def accepter_invitation(
                          message=str(exc))
         reponse.status_code = 400
         return reponse
+    # IAM-R05 : confirmation d'activation, dans la MÊME transaction que la
+    # création du compte (aucune file d'attente si l'activation a échoué).
+    objet, texte, html = mail_content.activation_confirmee(
+        (user.full_name or demande.first_name or "").split(" ")[0],
+        ", ".join(sorted(role.code for role in user.roles)) or "LECTEUR",
+        user.expires_at.strftime("%d/%m/%Y") if user.expires_at else "sans expiration",
+    )
+    queue_email(db, to_email=user.email, subject=objet, body_text=texte,
+                body_html=html, kind="activation",
+                dedupe_key=f"activation-user-{user.id}")
+    _notifier_admin(db, demande, "compte_active")
     log_action(db, action="ACCOUNT_ACTIVATED", entity="User", entity_id=user.id,
                user_id=user.id, ip_address=get_client_ip(request),
                payload={"via_demande": demande.id, "kind": demande.kind})
     db.commit()
+    _chasse_postale(db)
     logger.info("comptes.activation user_id=%s demande=%s", user.id, demande.id)
     return _rediriger("/connexion", "Compte activé : connectez-vous.", "success")
 
@@ -281,9 +391,16 @@ def demander_reinitialisation(
 ):
     # Réponse UNIFORME (non-énumération), honeypot silencieux.
     if not site_web.strip():
-        _anti_abus(db, request)
+        # IAM-R02 : la limite anti-abus est désormais RESPECTÉE. En cas de
+        # dépassement, aucun jeton n'est créé et aucun e-mail n'est mis en file
+        # (l'ancien code calculait le refus puis l'ignorait : rebond d'e-mails
+        # et consommation de ressources non bornés). La réponse reste
+        # strictement identique : ni oracle d'énumération, ni indice de limite.
+        if _anti_abus(db, request):
+            logger.warning("comptes.reset.anti_abus ip=%s", get_client_ip(request))
+            return render(request, "mot_de_passe_envoye.html", title="E-mail envoyé")
         adresse = email.strip().lower()
-        user = db.execute(select(User).where(User.email == adresse)).scalar_one_or_none()
+        user = db.execute(parcours._avec_verrou(select(User).where(User.email == adresse), db)).scalar_one_or_none()
         if user is not None and user.is_active:
             # Invalidation des jetons précédents, puis émission unique.
             db.query(PasswordResetToken).filter(
@@ -345,7 +462,13 @@ def reinitialiser(
         return render(request, "reinitialiser.html", title="Nouveau mot de passe",
                       token=token, msg="Les mots de passe ne correspondent pas.",
                       level="error")
-    user = db.get(User, ligne.user_id)
+    user = db.execute(parcours._avec_verrou(select(User).where(User.id == ligne.user_id), db)).scalar_one_or_none()
+    ligne = _jeton_reset_valide(db, token, verrou=True)
+    if ligne is None or user is None or not user.is_active:
+        reponse = render(request, "erreur.html", title="Lien invalide", code=400,
+                         message="Lien invalide ou expire.")
+        reponse.status_code = 400
+        return reponse
     rejets = validate_new_password(password, email=user.email if user else None)
     if rejets:
         return render(request, "reinitialiser.html", title="Nouveau mot de passe",
@@ -369,16 +492,15 @@ def reinitialiser(
     return _rediriger("/connexion", "Mot de passe mis à jour : connectez-vous.", "success")
 
 
-def _jeton_reset_valide(db: Session, token: str):
+def _jeton_reset_valide(db: Session, token: str, *, verrou: bool = False):
     from app.services.account_requests import token_hash
 
     if not token:
         return None
-    ligne = db.execute(
-        select(PasswordResetToken).where(
-            PasswordResetToken.token_hash == token_hash(token)
-        )
-    ).scalar_one_or_none()
+    requete = select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash(token))
+    if verrou:
+        requete = parcours._avec_verrou(requete, db)
+    ligne = db.execute(requete).scalar_one_or_none()
     if ligne is None or ligne.used_at is not None:
         return None
     if _utcnow() > ligne.expires_at.replace(tzinfo=None):
@@ -418,12 +540,18 @@ def page_demandes(
         )
     demandes = list(db.execute(requete.limit(200)).scalars())
     dossiers = list(db.execute(select(Company).order_by(Company.name)).scalars())
+    # IAM-R07 : si une liste blanche publique est configurée, l'écran ne propose
+    # que les dossiers autorisés. Le contrôle d'autorité reste dans le service
+    # (`valider_demande`), donc un formulaire forgé est refusé de la même façon.
+    autorises = settings.public_company_allowlist
+    if autorises is not None:
+        dossiers = [c for c in dossiers if c.id in autorises]
     roles = list(db.execute(select(Role).order_by(Role.code)).scalars())
     return render(
         request, "admin_demandes.html", user=user, company=company,
         title="Demandes d'accès", active="utilisateurs", demandes=demandes,
         dossiers=dossiers, roles=roles, statut=statut, kind=kind,
-        recherche=recherche,
+        recherche=recherche, dossiers_autorises=autorises is not None,
     )
 
 

@@ -27,7 +27,7 @@ import ssl
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -163,24 +163,23 @@ def _volume_atteint(db: Session, now: datetime) -> bool:
 
 def flush_outbox(db: Session, limit: int = 20) -> dict[str, int]:
     """Tente l'envoi des e-mails en attente. Retourne `{sent, failed, pending}`."""
-    now = _now()
     resultat = {"sent": 0, "failed": 0, "pending": 0}
-    if _volume_atteint(db, now):
-        logger.warning("mail.outbox volume horaire atteint : envois différés")
-        resultat["pending"] = _compter_attente(db, now)
-        return resultat
-    lignes = list(
-        db.execute(
-            select(EmailOutbox)
-            .where(
-                EmailOutbox.status == OUTBOX_PENDING,
-                (EmailOutbox.next_retry_at.is_(None)) | (EmailOutbox.next_retry_at <= now),
-            )
-            .order_by(EmailOutbox.id)
-            .limit(limit)
-        ).scalars()
-    )
-    for ligne in lignes:
+    for _ in range(max(0, limit)):
+        # Serialize selection and send across PostgreSQL workers. Lock released
+        # at commit/rollback; SMTP acceptance followed by crash remains at-least-once.
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(46206001)"))
+        now = _now()
+        if _volume_atteint(db, now):
+            db.commit()
+            break
+        ligne = db.execute(select(EmailOutbox).where(
+            EmailOutbox.status == OUTBOX_PENDING,
+            (EmailOutbox.next_retry_at.is_(None)) | (EmailOutbox.next_retry_at <= now),
+        ).order_by(EmailOutbox.id).limit(1).execution_options(populate_existing=True)).scalar_one_or_none()
+        if ligne is None:
+            db.commit()
+            break
         ligne.attempts += 1
         try:
             if settings.mail_simulation:

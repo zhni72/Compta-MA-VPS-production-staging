@@ -96,6 +96,12 @@ _CSP = (
 )
 _DOC_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# Formulaires PUBLICS porteurs de leur propre preuve CSRF liée au lien e-mail
+# (`csrf_token_public`, HMAC du jeton reçu) : le contrôle de session ne s'y
+# applique pas, sinon un utilisateur déjà connecté qui clique le lien de
+# vérification présenterait deux preuves incompatibles dans le même champ
+# `csrf_token` (403 systématique). La route vérifie sa preuve avant tout effet.
+_CSRF_SANS_SESSION = frozenset({"/verifier-email"})
 
 
 @app.middleware("http")
@@ -117,7 +123,7 @@ async def _securite_publique(request: Request, call_next):
         if not is_safe_origin(request):
             return HTMLResponse("Origine de la requête refusée (CSRF).", status_code=403)
         if request.cookies.get(SESSION_COOKIE) or request.cookies.get(MFA_PENDING_COOKIE):
-            if not await valid_csrf(request):
+            if path not in _CSRF_SANS_SESSION and not await valid_csrf(request):
                 return HTMLResponse(
                     "Jeton CSRF manquant ou invalide.", status_code=403
                 )

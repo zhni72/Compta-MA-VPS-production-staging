@@ -18,7 +18,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -42,6 +42,8 @@ from app.models import (
 
 # Rôles attribuables par le parcours public (jamais d'administratif).
 PUBLIC_ROLES = ("LECTEUR", "COMPTABLE")
+# Parcours prospect DEMO : LECTURE SEULE (IAM-R03), sans exception.
+PROSPECT_ROLES = ("LECTEUR",)
 # Rôles administratifs sensibles (réservés à la création ADMIN directe).
 PRIVILEGED_GRANT_ROLES = ("ADMIN", "EXPERT_COMPTABLE")
 
@@ -81,6 +83,45 @@ def _transition(demande: AccountRequest, cible: str) -> None:
     demande.updated_at = _now()
 
 
+def _avec_verrou(requete, db: Session):
+    """Ajoute `FOR UPDATE` hors SQLite (verrouillage de ligne atomique).
+
+    PostgreSQL : la seconde transaction attend la première puis relit la ligne
+    mise à jour (READ COMMITTED) — un jeton ne peut donc produire qu'un seul
+    effet. SQLite n'expose pas `FOR UPDATE` (verrou d'écriture global) : la
+    clause y est omise plutôt que de faire échouer la requête.
+    """
+    if db.get_bind().dialect.name == "sqlite":
+        return requete
+    return requete.with_for_update().execution_options(populate_existing=True)
+
+
+def _verifier_parcours(kind: str) -> None:
+    if kind == DEMANDE_KIND_FORMATION and not settings.public_formation_enabled:
+        raise AccountFlowError("Ce parcours de formation est ferme.")
+    if kind == DEMANDE_KIND_LIVE and not settings.live_signup_enabled:
+        raise AccountFlowError("Les demandes de comptes clients sont fermees.")
+    if kind not in (DEMANDE_KIND_PROSPECT, DEMANDE_KIND_FORMATION, DEMANDE_KIND_LIVE):
+        raise AccountFlowError("Type d'acces inconnu.")
+
+
+def _verifier_dossiers(db: Session, ids: list[int]) -> None:
+    autorises = settings.public_company_allowlist
+    if not ids or (autorises is not None and not set(ids).issubset(autorises)):
+        raise AccountFlowError("Dossiers non autorises pour le parcours public.")
+    for cid in ids:
+        if db.get(Company, cid) is None:
+            raise AccountFlowError("Dossier inconnu.")
+
+
+def _verrouiller_demande(db: Session, demande: AccountRequest) -> AccountRequest:
+    ligne = db.execute(_avec_verrou(select(AccountRequest).where(
+        AccountRequest.id == demande.id), db)).scalar_one_or_none()
+    if ligne is None:
+        raise AccountFlowError("Demande introuvable.")
+    return ligne
+
+
 def deposer_demande(
     db: Session,
     *,
@@ -93,10 +134,7 @@ def deposer_demande(
     motif: str,
 ) -> tuple[AccountRequest, str]:
     """Crée une demande + jeton de vérification (24 h). Retourne `(demande, jeton)`."""
-    if kind == DEMANDE_KIND_LIVE and not settings.live_signup_enabled:
-        raise AccountFlowError("Les demandes de comptes clients sont fermées.")
-    if kind not in (DEMANDE_KIND_PROSPECT, DEMANDE_KIND_FORMATION, DEMANDE_KIND_LIVE):
-        raise AccountFlowError("Type d'accès inconnu.")
+    _verifier_parcours(kind)
     jeton = new_token()
     demande = AccountRequest(
         kind=kind,
@@ -117,28 +155,70 @@ def deposer_demande(
     return demande, jeton
 
 
-def verifier_email(db: Session, token: str) -> AccountRequest:
-    """Valide le jeton de vérification (usage unique, 24 h, idempotent)."""
-    empreinte = token_hash(token)
-    demande = db.execute(
-        select(AccountRequest).where(AccountRequest.email_token_hash == empreinte)
-    ).scalar_one_or_none()
+def demande_par_jeton_verification(
+    db: Session, token: str, *, verrou: bool = False
+) -> AccountRequest | None:
+    """Demande portant ce jeton de vérification — LECTURE SEULE (IAM-R06).
+
+    Aucune transition, aucune écriture : utilisée aussi bien par le POST de
+    confirmation que par l'affichage du lien, dont les pré-lectures des
+    messageries ne doivent produire aucun effet.
+    """
+    if not token:
+        return None
+    requete = select(AccountRequest).where(
+        AccountRequest.email_token_hash == token_hash(token)
+    )
+    if verrou:
+        requete = _avec_verrou(requete, db)
+    return db.execute(requete).scalar_one_or_none()
+
+
+def etat_verification(demande: AccountRequest | None) -> str:
+    """État du lien SANS mutation : `a_confirmer`, `deja_verifiee`, `expire`,
+    `indisponible` ou `invalide` (IAM-R06)."""
+    if demande is None:
+        return "invalide"
+    if demande.status in (DEMANDE_EMAIL_VERIFIEE, DEMANDE_EN_ATTENTE):
+        return "deja_verifiee"
+    if demande.status != DEMANDE_RECUE:
+        return "indisponible"
+    limite = demande.email_token_expires_at
+    if limite is None or _now() > limite.replace(tzinfo=None):
+        return "expire"
+    return "a_confirmer"
+
+
+def verifier_email_avec_effet(db: Session, token: str) -> tuple[AccountRequest, bool]:
+    """Valide le jeton de vérification (usage unique, 24 h, idempotent).
+
+    Retourne `(demande, effectue)`. `effectue=False` signale un REJEU du lien :
+    aucun nouvel effet, donc aucune notification à émettre. La ligne est
+    verrouillée (`FOR UPDATE` hors SQLite) : deux confirmations concurrentes
+    produisent exactement un effet.
+    """
+    demande = demande_par_jeton_verification(db, token, verrou=True)
     if demande is None:
         raise AccountFlowError("Lien de vérification invalide.")
     if demande.status in (DEMANDE_EMAIL_VERIFIEE, DEMANDE_EN_ATTENTE):
-        return demande  # rejou du lien : idempotent, sans effet
+        return demande, False  # rejeu du lien : idempotent, sans effet
     if demande.status != DEMANDE_RECUE:
         raise AccountFlowError("Cette demande n'est plus vérifiable.")
     if demande.email_token_expires_at is None or _now() > demande.email_token_expires_at.replace(tzinfo=None):
         _transition(demande, DEMANDE_EXPIREE)
         db.flush()
         raise AccountFlowError("Lien expiré : déposez une nouvelle demande.")
-    # Rejou idempotent SANS effet (pré-lectures des messageries) : l'empreinte
+    # Rejeu idempotent SANS effet (pré-lectures des messageries) : l'empreinte
     # est conservée, la transition n'a lieu qu'une fois (usage unique d'effet).
     _transition(demande, DEMANDE_EMAIL_VERIFIEE)
     _transition(demande, DEMANDE_EN_ATTENTE)
     db.flush()
-    return demande
+    return demande, True
+
+
+def verifier_email(db: Session, token: str) -> AccountRequest:
+    """Contrat historique : valide le jeton et retourne la demande."""
+    return verifier_email_avec_effet(db, token)[0]
 
 
 def valider_demande(
@@ -146,6 +226,26 @@ def valider_demande(
     admin_id: int,
 ) -> str:
     """Approuve une demande : émet l'invitation (24 h). Retourne le jeton clair."""
+    demande = _verrouiller_demande(db, demande)
+    _verifier_parcours(demande.kind)
+    if demande.status != DEMANDE_EN_ATTENTE:
+        raise AccountFlowError("Demande non disponible pour approbation.")
+    if not roles or not company_ids:
+        raise AccountFlowError("Rôles et dossiers obligatoires.")
+    # IAM-R03 : le parcours prospect DEMO est en LECTURE SEULE. Un formulaire
+    # manipulé (COMPTABLE, ADMIN, EXPERT_COMPTABLE…) est REFUSÉ, jamais corrigé
+    # silencieusement : l'habilitation appliquée est exactement celle validée ici.
+    if demande.kind == DEMANDE_KIND_PROSPECT:
+        hors_lecture = sorted(set(roles) - set(PROSPECT_ROLES))
+        if hors_lecture:
+            raise AccountFlowError(
+                "Parcours prospect DEMO en lecture seule : rôle(s) refusé(s) "
+                + ", ".join(hors_lecture) + " (seul LECTEUR est autorisé)."
+            )
+        if "LECTEUR" not in roles:
+            raise AccountFlowError(
+                "Parcours prospect DEMO : le rôle LECTEUR est obligatoire."
+            )
     for role in roles:
         if role not in PUBLIC_ROLES:
             raise AccountFlowError(
@@ -153,11 +253,7 @@ def valider_demande(
             )
         if db.execute(select(Role).where(Role.code == role)).scalar_one_or_none() is None:
             raise AccountFlowError(f"Rôle inconnu : {role}.")
-    for cid in company_ids:
-        if db.get(Company, cid) is None:
-            raise AccountFlowError(f"Dossier inconnu : {cid}.")
-    if not roles or not company_ids:
-        raise AccountFlowError("Rôles et dossiers obligatoires.")
+    _verifier_dossiers(db, company_ids)
     jeton = new_token()
     demande.invitation_token_hash = token_hash(jeton)
     demande.invitation_expires_at = _now() + timedelta(hours=settings.invitation_hours)
@@ -173,6 +269,9 @@ def valider_demande(
 
 def refuser_demande(db: Session, demande: AccountRequest, *, motif: str, admin_id: int) -> None:
     """Refuse une demande (motif obligatoire)."""
+    demande = _verrouiller_demande(db, demande)
+    if demande.status != DEMANDE_EN_ATTENTE:
+        raise AccountFlowError("Demande non disponible pour refus.")
     if len(motif.strip()) < 10:
         raise AccountFlowError("Motif de refus obligatoire (10 caractères minimum).")
     demande.decided_by = admin_id
@@ -184,10 +283,20 @@ def refuser_demande(db: Session, demande: AccountRequest, *, motif: str, admin_i
 
 
 def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple[AccountRequest, User]:
-    """Active le compte depuis une invitation valide (usage unique, 24 h)."""
+    """Active le compte depuis une invitation valide (usage unique, 24 h).
+
+    IAM-R04 : la ligne est verrouillée avant contrôle puis son empreinte est
+    effacée, si bien qu'une seconde activation (double clic, rejeu, course)
+    échoue avec « invitation invalide ou déjà utilisée » au lieu de créer deux
+    comptes. IAM-R05 : l'appelant émet la confirmation d'activation dans la
+    même transaction.
+    """
     empreinte = token_hash(token)
     demande = db.execute(
-        select(AccountRequest).where(AccountRequest.invitation_token_hash == empreinte)
+        _avec_verrou(
+            select(AccountRequest).where(AccountRequest.invitation_token_hash == empreinte),
+            db,
+        )
     ).scalar_one_or_none()
     if demande is None or demande.status != DEMANDE_INVITATION_EMISE:
         raise AccountFlowError("Invitation invalide ou déjà utilisée.")
@@ -195,9 +304,26 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
         _transition(demande, DEMANDE_EXPIREE)
         db.flush()
         raise AccountFlowError("Invitation expirée : contactez l'administrateur.")
+    _verifier_parcours(demande.kind)
+    company_ids = [int(cid) for cid in json.loads(demande.assigned_company_ids or "[]")]
+    _verifier_dossiers(db, company_ids)
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:email, 46206))"),
+                   {"email": demande.email})
     if db.execute(select(User).where(User.email == demande.email)).scalar_one_or_none() is not None:
         raise AccountFlowError("Un compte existe déjà pour cette adresse.")
-    roles = tuple(json.loads(demande.assigned_roles or "[]"))
+    # IAM-R03 / IAM-R04 : l'habilitation re-jouée est re-filtrée sur la liste
+    # publique (défense en profondeur si `assigned_roles` a été altéré) et le
+    # parcours prospect est ramené à LECTEUR, sans exception.
+    bruts = json.loads(demande.assigned_roles or "[]")
+    if demande.kind == DEMANDE_KIND_PROSPECT:
+        roles = list(PROSPECT_ROLES)
+    else:
+        roles = [code for code in bruts if code in PUBLIC_ROLES]
+    if not roles:
+        raise AccountFlowError(
+            "Habilitation de la demande invalide : contactez l'administrateur."
+        )
     user = User(
         email=demande.email,
         full_name=f"{demande.first_name} {demande.last_name}".strip()[:150] or demande.email,
@@ -212,7 +338,7 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
         role = db.execute(select(Role).where(Role.code == code)).scalar_one_or_none()
         if role is not None and role not in user.roles:
             user.roles.append(role)
-    for cid in json.loads(demande.assigned_company_ids or "[]"):
+    for cid in company_ids:
         company = db.get(Company, int(cid))
         if company is not None and company not in user.companies:
             user.companies.append(company)
@@ -231,9 +357,10 @@ def expirer_demandes_obsoletes(db: Session) -> int:
     now = _now()
     count = 0
     for demande in db.execute(
-        select(AccountRequest).where(
-            AccountRequest.status.in_((DEMANDE_RECUE, DEMANDE_INVITATION_EMISE))
-        )
+        _avec_verrou(select(AccountRequest).where(
+            AccountRequest.status.in_((DEMANDE_RECUE, DEMANDE_INVITATION_EMISE)),
+            AccountRequest.created_user_id.is_(None),
+        ).order_by(AccountRequest.id), db)
     ).scalars():
         limite = (
             demande.email_token_expires_at

@@ -339,6 +339,29 @@ def csrf_token_for_request(request: Request) -> str:
     return ""
 
 
+def csrf_token_public(jeton: str) -> str:
+    """Preuve CSRF d'un formulaire public SANS session (IAM-R06).
+
+    `HMAC(SECRET_KEY, 'csrf:public:<empreinte du jeton>')` : imprévisible sans
+    le secret serveur, lié au lien reçu par le destinataire (donc à la victime
+    potentielle) et jamais réutilisable pour un autre lien. Complète le
+    contrôle `Origin`/`Referer` déjà appliqué aux POST publics : un tiers ne
+    peut pas faire confirmer une adresse à l'insu du destinataire (OWASP CSRF
+    Prevention Cheat Sheet, parcours sans cookie).
+    """
+    empreinte = hashlib.sha256((jeton or "").encode("utf-8")).hexdigest()
+    return hmac.new(
+        settings.secret_key.encode(), f"csrf:public:{empreinte}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def csrf_public_valide(jeton: str, soumis: str) -> bool:
+    """Vérifie la preuve CSRF publique d'un formulaire porté par un jeton."""
+    if not jeton or not (soumis or "").strip():
+        return False
+    return hmac.compare_digest(soumis.strip(), csrf_token_public(jeton))
+
+
 async def valid_csrf(request: Request) -> bool:
     """Vérifie la preuve CSRF (champ `csrf_token` ou en-tête `X-CSRF-Token`).
 

@@ -145,6 +145,20 @@ class Settings(BaseSettings):
     # Parcours public LIVE (demande de compte client) : préparé mais DÉSACTIVÉ
     # par défaut. DEMO dispose de son propre parcours (toujours actif en démo).
     live_signup_enabled: bool = False
+    # --- Ouverture publique (LAC-RELEASE-06) : notifications et parcours ------
+    # Destinataire des notifications administratives (IAM-R01) : aucune valeur
+    # par défaut, JAMAIS codée en dur dans le code. Non configuré = aucune
+    # notification administrative mise en file (comportement historique
+    # préservé) et ouverture publique retenue.
+    admin_notification_email: str | None = None
+    # Parcours public FORMATION (comptes partageant un dossier fictif) : FERMÉ
+    # par défaut (IAM-R07) tant que l'isolation des comptes de formation n'est
+    # pas démontrée. Réouverture explicite par configuration uniquement.
+    public_formation_enabled: bool = False
+    # Liste d'autorisation des dossiers attribuables par le parcours public :
+    # identifiants (`companies.id`) séparés par des virgules, vérifiés côté
+    # serveur — jamais déduits d'un nom de dossier. Vide = refus sur DEMO ; compatibilite historique hors DEMO.
+    public_signup_company_ids: str = ""
     # Clé Fernet (44 car., urlsafe base64) CHIFFRANT les secrets TOTP au repos.
     # DISTINCTE de SECRET_KEY, hors dépôt, requise en production/exposition.
     # Générer : python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
@@ -207,6 +221,38 @@ class Settings(BaseSettings):
         return self.database_url.startswith("sqlite")
 
     @property
+    def admin_notification_active(self) -> bool:
+        """Vrai si un destinataire des notifications administratives est réglé.
+
+        Signal explicite (IAM-R01) : sans destinataire configuré, aucune
+        notification administrative n'est mise en file. Aucune adresse n'est
+        écrite en dur dans le code : le déploiement fournit la valeur.
+        """
+        return bool((self.admin_notification_email or "").strip())
+
+    @property
+    def public_company_allowlist(self) -> frozenset[int] | None:
+        """Dossiers autorisés au parcours public (`None` = liste non réglée).
+
+        Lecture stricte : toute valeur invalide ferme la liste ; la comparaison se fait donc
+        toujours sur `companies.id` — jamais sur un nom de dossier.
+        """
+        valeurs: set[int] = set()
+        brut = (self.public_signup_company_ids or "").replace(";", ",")
+        for element in brut.split(","):
+            element = element.strip()
+            if not element:
+                continue
+            try:
+                identifiant = int(element)
+            except ValueError:
+                return frozenset()
+            if identifiant <= 0:
+                return frozenset()
+            valeurs.add(identifiant)
+        return frozenset(valeurs) if brut.strip() or self.is_demo else None
+
+    @property
     def alembic_database_url(self) -> str:
         """URL utilisee par Alembic : `MIGRATION_DATABASE_URL` sinon `DATABASE_URL`."""
         return self.migration_database_url or self.database_url
@@ -254,6 +300,11 @@ class Settings(BaseSettings):
                 )
         if self.public_base_url and not self.public_base_url.startswith("https://"):
             problemes.append("PUBLIC_BASE_URL doit commencer par https:// en production.")
+        if self.public_formation_enabled and not self.admin_notification_active:
+            problemes.append(
+                "ADMIN_NOTIFICATION_EMAIL est requise pour ouvrir le parcours "
+                "public formation (aucune notification administrative sinon)."
+            )
         if problemes:
             raise ValueError(
                 "Configuration de production invalide : " + " ".join(problemes)
@@ -281,6 +332,14 @@ class Settings(BaseSettings):
             )
         if self.public_base_url and not self.public_base_url.startswith("https://"):
             problemes.append("PUBLIC_BASE_URL doit commencer par https:// sur DEMO.")
+        if self.public_formation_enabled:
+            problemes.append("Formation publique DEMO interdite avant isolation qualifiee.")
+        if not self.public_company_allowlist:
+            problemes.append("PUBLIC_SIGNUP_COMPANY_IDS doit autoriser un dossier fictif.")
+        adresse = (self.admin_notification_email or "").strip()
+        import re
+        if not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s]{2,}", adresse) or len(adresse) > 150:
+            problemes.append("ADMIN_NOTIFICATION_EMAIL valide requise sur DEMO.")
         if problemes:
             raise ValueError("Configuration DEMO invalide : " + " ".join(problemes))
         return self

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -56,7 +57,10 @@ def check_and_record(db: Session, key: str, limit: int,
     key = (key or "unknown")[:MAX_KEY_LENGTH]
     now = _now()
     _purge(db, now)
-    row = db.get(RateCounter, key)
+    requete = select(RateCounter).where(RateCounter.key == key)
+    if db.get_bind().dialect.name == "postgresql":
+        requete = requete.with_for_update().execution_options(populate_existing=True)
+    row = db.execute(requete).scalar_one_or_none()
     if row is None:
         try:
             db.add(RateCounter(key=key, window_start=now, count=1))
@@ -64,7 +68,7 @@ def check_and_record(db: Session, key: str, limit: int,
             return True, 0
         except IntegrityError:
             db.rollback()  # concurrent : relire puis incrémenter ci-dessous
-            row = db.get(RateCounter, key)
+            row = db.execute(requete).scalar_one_or_none()
             if row is None:  # panne inattendue : refus prudent (fail-closed)
                 return False, window
     if _elapsed(row, now) >= window:
