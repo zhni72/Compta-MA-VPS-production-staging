@@ -144,7 +144,7 @@ def authorize_demo_release(db, settings, guard):
     if (not isinstance(guard, dict) or set(guard) != required
             or guard['backup_verified'] is not True or guard['writers_stopped'] is not True
             or not settings.is_demo or settings.environment != 'production'
-            or settings.mail_simulation or settings.is_sqlite
+            or not settings.mail_simulation or settings.is_sqlite
             or (settings.public_base_url or '').rstrip('/') != 'https://demo.lacompta.ma'
             or os.environ.get('DEMO_SEED_ENABLED', '').lower() != 'false'
             or db.dialect.name != 'postgresql' or not db.in_transaction()):

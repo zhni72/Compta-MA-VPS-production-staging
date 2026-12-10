@@ -13,7 +13,7 @@ spec.loader.exec_module(m)
 @pytest.fixture
 def inputs(monkeypatch):
     monkeypatch.setenv('DEMO_SEED_ENABLED', 'false')
-    settings = SimpleNamespace(is_demo=True, environment='production', mail_simulation=False,
+    settings = SimpleNamespace(is_demo=True, environment='production', mail_simulation=True,
         is_sqlite=False, public_base_url='https://demo.lacompta.ma',
         database_url='postgresql+psycopg://app@db/demo_db',
         alembic_database_url='postgresql+psycopg://migrator@db/demo_db')
@@ -32,7 +32,7 @@ def test_valid_demo_guard(inputs):
 
 
 @pytest.mark.parametrize('key,value', [('is_demo',False), ('environment','test'),
-    ('mail_simulation',True), ('is_sqlite',True), ('public_base_url','https://app.lacompta.ma')])
+    ('mail_simulation',False), ('is_sqlite',True), ('public_base_url','https://app.lacompta.ma')])
 def test_environment_denied(inputs,key,value):
     db,settings,guard=inputs
     setattr(settings,key,value)
