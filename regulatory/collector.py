@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from email.parser import BytesParser
-from urllib.parse import unquote
+from urllib.parse import unquote, quote, urlunsplit
 from urllib.parse import urlsplit, urljoin, urldefrag
 from html.parser import HTMLParser
 
@@ -232,6 +232,17 @@ def discover(base, data, hosts=HOSTS):
     result = set()
     for href in parser.links:
         candidate = urljoin(base,href)
+        # MEF publishes HTTP links on its own official HTTPS site. Upgrade only
+        # literal same-host publication paths; never request HTTP or arbitrary hosts.
+        try:
+            target = urlsplit(candidate)
+            if (urlsplit(base).hostname == 'www.finances.gov.ma'
+                and target.scheme == 'http' and target.netloc == 'www.finances.gov.ma'
+                and target.path.startswith('/Publication/')):
+                candidate = urlunsplit(('https', target.netloc,
+                    quote(target.path, safe="/%:+@!$&'()*,-._~;="), target.query, ''))
+        except ValueError:
+            continue
         try:
             candidate = checked_url(candidate,hosts)
         except ValueError:

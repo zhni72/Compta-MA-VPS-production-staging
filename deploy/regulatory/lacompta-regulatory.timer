@@ -1,0 +1,10 @@
+[Unit]
+Description=LACOMPTA regulatory daily eligibility check (15-day source cadence)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+Unit=lacompta-regulatory.service
+
+[Install]
+WantedBy=timers.target

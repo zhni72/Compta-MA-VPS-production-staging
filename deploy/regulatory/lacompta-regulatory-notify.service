@@ -1,0 +1,22 @@
+[Unit]
+Description=LACOMPTA independent regulatory notifications
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lacompta-reg
+Group=lacompta-reg
+WorkingDirectory=/opt/lacompta-regulatory/current
+EnvironmentFile=/etc/lacompta/regulatory-mail.env
+ExecStart=/usr/bin/python3 -B -m regulatory.notify --state /srv/lacompta/shared/regulatory-watch --send
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/srv/lacompta/shared/regulatory-watch
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+TimeoutStartSec=90s

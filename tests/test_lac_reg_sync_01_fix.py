@@ -39,7 +39,7 @@ def test_windows_wrong_content():
 def test_config_preserves_and_adds():
     cfg=load_config(CONFIG)
     assert len(cfg['seeds'])==5
-    assert {x['id'] for x in cfg['sources']}=={'SGG','CNC','DGI-NC','DGI-CGI2026','CNSS','SGG-AR','SGG-FR-ACCUEIL','MEF-PUBLICATIONS'}
+    assert {x['id'] for x in cfg['sources']}=={'SGG','CNC','DGI-NC','DGI-CGI2026','CNSS','SGG-AR','SGG-FR-ACCUEIL','MEF-PUBLICATIONS','SGG-AR-ACCUEIL','MEF-PLF2027'}
 
 def test_supplement_does_not_mask_failure(tmp_path):
     db=connect(tmp_path/'state')

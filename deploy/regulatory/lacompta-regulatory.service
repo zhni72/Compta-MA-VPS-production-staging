@@ -1,0 +1,22 @@
+[Unit]
+Description=LACOMPTA regulatory collection (documentary only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lacompta-reg
+Group=lacompta-reg
+WorkingDirectory=/opt/lacompta-regulatory/current
+ExecStartPre=/usr/bin/test -f /srv/lacompta/shared/regulatory-watch/registry.sqlite3
+ExecStart=/usr/bin/python3 -B -m regulatory.cli --state /srv/lacompta/shared/regulatory-watch sync --online --due
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/srv/lacompta/shared/regulatory-watch
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+TimeoutStartSec=3h

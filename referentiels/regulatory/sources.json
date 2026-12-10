@@ -5,7 +5,8 @@
       "id": "SGG",
       "kind": "index",
       "url": "https://www.sgg.gov.ma/Bulletinofficiel.aspx",
-      "title": "Bulletin officiel"
+      "title": "Bulletin officiel",
+      "catalog": "sgg"
     },
     {
       "id": "CNC",
@@ -18,7 +19,8 @@
       "kind": "index",
       "url": "https://www.tax.gov.ma/wps/portal/DGI/Documentation-fiscale/Notes-circulaires/%21ut/p/z0/tVTbUtswEP2Vfcmjx3LtxMmjmwGSkEvboQX8wijy4i5VLKOLG_j6SoZhoEwzmenwtKvV6pyzl1Fcxldx2fCOam5JNVz683U5uhlNimmSnrPlGcsyVnwfrleT8XI-T5N4EZevEzYXqwkrktNsejEt0vEsDQh0d39fFnEpVGNxb-OrqqboVg9YsF1wuBAOSQ6Y9p5yWpCBl5hFiQZ1RwINGNq1IaaciV5fPKVVKCTX-HgTDi1_wMfDAjcs-yCBvYEGf_fKjIV3rRpnSc6Kkx_pl_UyZ7PFp-OUVEq4HTa2nxDckhFcoheoNXqewySjz8PjSBrfXvDXDSerMVTdtkpbA5Wv2lJHFt8xnX-b-tVIZqcnq3V6tsiPY-qUiXyrlDVRq5XAyukwzNpRhSbqy3P7v7nerOHXec7-q3VCVQg1Nqi5BM8KT3oOk27y_CNIB0xSpxFowFquLfWeDUMAIgLL9wjGaZAcOo_jPX6nnEWPaMLMnlNBY0079MAh89-vgIMkr1yTD3pRP3nbA3QEaiufvwHT6wsVato6vpVhQAZFXxBR2D1LQiIkSR63v8rtUHa7y-jFXv8BKTXtOQ%21%21/",
       "title": "Notes circulaires DGI",
-      "previous_url": "https://www.tax.gov.ma/wps/portal/DGI/Documentation-fiscale/Notes-circulaires/"
+      "previous_url": "https://www.tax.gov.ma/wps/portal/DGI/Documentation-fiscale/Notes-circulaires/",
+      "hold_reason": "HTTP 405 observe sur VPS; pas de nouvelle tentative sur URL dynamique perissable; complement MEF sans equivalence de couverture."
     },
     {
       "id": "DGI-CGI2026",
@@ -30,7 +32,31 @@
       "id": "CNSS",
       "kind": "index",
       "url": "https://www.cnss.ma/",
-      "title": "Portail CNSS (decouverte a qualifier)"
+      "title": "Portail CNSS (decouverte a qualifier)",
+      "link_terms": [
+        "cotisation",
+        "assiette",
+        "barème",
+        "bareme",
+        "taux",
+        "reglement",
+        "réglement",
+        "legislation",
+        "législation",
+        "decret",
+        "décret",
+        "circulaire",
+        "/loi-",
+        "/loi_"
+      ],
+      "exclude_terms": [
+        "sitemap",
+        "rapportannuel",
+        "rapport_annuel",
+        "rapport-statistique",
+        "rapport statistique",
+        "rapport-annuel"
+      ]
     },
     {
       "id": "SGG-AR",
@@ -39,7 +65,8 @@
       "title": "Bulletin officiel arabe - index complementaire",
       "link_terms": [
         "/BO/"
-      ]
+      ],
+      "catalog": "sgg"
     },
     {
       "id": "SGG-FR-ACCUEIL",
@@ -56,14 +83,47 @@
       "url": "https://www.finances.gov.ma/fr/Pages/publications.aspx",
       "title": "Catalogue officiel MEF - fiscalite",
       "link_terms": [
-        "circulaire",
-        "cgi",
-        "fiscal",
-        "impots",
-        "imp%C3%B4ts",
-        "lf202",
+        "/publication/dgi/",
+        "corps-plf",
+        "corps_plf",
+        "note-presentation",
+        "note-synthese-impact-budgetaire-plf",
         "loi-finances",
-        "loidefinances"
+        "loidefinances",
+        "note-circulaire",
+        "circulaire-lf",
+        "cgi-"
+      ],
+      "exclude_terms": [
+        "rapport-activité",
+        "rapport-activite",
+        "rapport_annuel",
+        "rapportannuel",
+        "rapport-activite",
+        "rapport activité",
+        "rapporttrimestrielexecution",
+        "rapporttrim-execution",
+        "rapport-trimestriel-execution"
+      ]
+    },
+    {
+      "id": "SGG-AR-ACCUEIL",
+      "kind": "index",
+      "url": "https://www.sgg.gov.ma/arabe/Accueil.aspx",
+      "title": "Accueil SGG arabe - couverture complementaire",
+      "link_terms": [
+        "/BO/"
+      ]
+    },
+    {
+      "id": "MEF-PLF2027",
+      "kind": "index",
+      "url": "https://www.finances.gov.ma/fr/Pages/detail-actualite.aspx?fiche=7835",
+      "title": "PLF 2027 - documents preparatoires, non opposables",
+      "link_terms": [
+        "corps-plf",
+        "note-presentation",
+        "rapport-depenses-fiscales"
       ]
     }
   ],
@@ -98,5 +158,9 @@
       "title": "Fiche historique CNSS (date non confirmee)",
       "sha256": "cc0b7fd971619483c2b27fe1eff77d9dece7816a67b3777240778ae8284276e8"
     }
-  ]
+  ],
+  "limits": {
+    "max_registry_bytes": 4294967296,
+    "min_free_bytes": 2147483648
+  }
 }

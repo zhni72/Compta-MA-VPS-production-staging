@@ -1,0 +1,10 @@
+[Unit]
+Description=LACOMPTA independent regulatory supervision
+
+[Timer]
+OnCalendar=*-*-* 08:15:00 UTC
+Persistent=true
+Unit=lacompta-regulatory-notify.service
+
+[Install]
+WantedBy=timers.target
