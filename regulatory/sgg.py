@@ -8,7 +8,7 @@ import time
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from urllib.request import Request
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, unquote
 from .collector import PinnedHTTPS, checked_url, validate_content, MAX_BYTES
 
 HOST = 'www.sgg.gov.ma'
@@ -81,19 +81,49 @@ def parse_rows(data):
     rows=json.loads(data)
     if not isinstance(rows,list) or not rows or len(rows)>30000:
         raise ValueError('SGG: liste JSON absente ou hors limite')
-    links=set()
+    links=set(); unknown=[]; unknown_count=0
     for row in rows:
         if not isinstance(row,dict) or not isinstance(row.get('BoUrl'),str):
             raise ValueError('SGG: structure BoUrl inattendue')
         raw=row['BoUrl']
-        if raw.startswith('http://'+HOST+'/BO/'):
-            raw='https://'+raw[7:]
+        if any(ord(c)<32 or ord(c)==127 for c in raw) or '\\' in raw:
+            raise ValueError('SGG: URL invalide')
+        original=urlsplit(raw)
+        # Validate relative paths before urljoin can remove dot segments.
+        if any(x in ('.','..') for x in unquote(original.path).split('/')):
+            raise ValueError('SGG: chemin non sur')
+        if (original.scheme=='http' and original.netloc==HOST
+                and re.match(r'^/+(?:BO/|Portals/0/BO/)',original.path,re.I)):
+            raw=original._replace(scheme='https').geturl()
         link=checked_url(urljoin('https://'+HOST+'/',raw),{HOST})
         p=urlsplit(link)
-        m=re.fullmatch(r'/BO/(?:FR|AR)/\d+/(\d{4})/[^/]+\.pdf',p.path,re.I)
-        if not m or p.query: raise ValueError('SGG: chemin documentaire inattendu')
-        # Scope: periods covered by the application, not legal effective dates.
-        if int(m[1]) >= 2025: links.add(link)
+        if p.query or '#' in raw:
+            raise ValueError('SGG: query ou fragment interdit')
+        # Only the observed same-origin redundant slash is canonicalized.
+        if p.path.startswith('//BO/'):
+            p=p._replace(path=p.path[1:]); link=p.geturl()
+        path=p.path
+        decoded=unquote(path)
+        if (re.search(r'%2f|%5c|%25',path,re.I) or '\\' in decoded
+                or any(ord(c)<32 or ord(c)==127 for c in decoded)
+                or any(x in ('.','..') for x in decoded.split('/'))):
+            raise ValueError('SGG: chemin non sur')
+        # Older catalogues use bo_fr, boconv_ar and Portals/0/BO.
+        # Recognize explicit archive years BEFORE requiring modern layout.
+        years=re.findall(r'(?<=/)(?:19[0-9]{2}|20[0-9]{2})(?=/)',decoded)
+        archive_root=bool(re.match(r'^/(?:BO/|Portals/0/BO/)',decoded,re.I))
+        if archive_root and decoded.lower().endswith('.pdf') and len(years)==1 and int(years[0])<2025:
+            continue
+        m=re.fullmatch(r'/BO/(?:FR|AR)/\d+/(\d{4})/[^/]+\.pdf',path,re.I)
+        if not m:
+            m=re.fullmatch(r'/(?:BO/(?:bo|boconv)_(?:fr|ar)|Portals/0/BO)/(\d{4})/[^/]+\.pdf',path,re.I)
+        if not m or len(years)!=1 or int(m[1])<2025:
+            unknown_count+=1
+            if len(unknown)<5: unknown.append(path[:180])
+            continue
+        links.add(link)
+    if unknown_count:
+        raise ValueError(f'SGG: {unknown_count} chemin(s) non classable(s), {len(links)} liens 2025+ reconnus; exemples={unknown}')
     if not links or len(links)>2000: raise ValueError('SGG: couverture 2025+ vide ou trop large')
     return links
 
