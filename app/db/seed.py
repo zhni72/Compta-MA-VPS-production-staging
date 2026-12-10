@@ -48,6 +48,9 @@ def _find_one(db: Session, model, **filters):  # noqa: ANN001, ANN202
 def load_plan_comptable(db: Session, csv_path=None) -> int:  # noqa: ANN001
     """Charge le plan comptable depuis un CSV (number;label;is_collectif)."""
     path = csv_path or PLAN_CSV
+    from pathlib import Path
+    if Path(path).read_bytes().replace(b"\r\n", b"\n") != Path(PLAN_CSV).read_bytes().replace(b"\r\n", b"\n"):
+        raise ValueError("Seul le référentiel CGNC versionné est autorisé")
     created = 0
     with open(path, encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle, delimiter=";"):
@@ -61,6 +64,7 @@ def load_plan_comptable(db: Session, csv_path=None) -> int:  # noqa: ANN001
             db.add(
                 Account(
                     number=number,
+                    is_standard=True,
                     label=(row.get("label") or "").strip() or f"Compte {number}",
                     account_class=int(number[0]),
                     is_collectif=(row.get("is_collectif") or "0").strip() == "1",
@@ -142,6 +146,12 @@ def create_default_journals(db: Session, company: Company) -> list[Journal]:
 
 def create_company(db: Session, name: str, year: int | None = None, **fields) -> Company:  # noqa: ANN003
     """Cree un dossier comptable complet (societe + exercice + journaux)."""
+    from app.models.workspace import Organization
+    if "organization_id" not in fields:
+        org = Organization(name=name[:180])
+        db.add(org)
+        db.flush()
+        fields["organization_id"] = org.id
     company = Company(name=name, **fields)
     db.add(company)
     db.flush()
@@ -179,6 +189,14 @@ def create_user(
     if company is not None and company not in user.companies:
         user.companies.append(company)
     db.flush()
+    from app.core.workspace_policy import grant_company_roles
+    from app.models.workspace import PlatformAdminAssignment
+    if company is not None:
+        grant_company_roles(db, user.id, company.id, roles)
+    # bootstrap callers explicitly request platform admin, not all dossier ADMINs.
+    if is_superadmin and db.get(PlatformAdminAssignment, user.id) is None:
+        db.add(PlatformAdminAssignment(user_id=user.id))
+        db.flush()
     return user
 
 

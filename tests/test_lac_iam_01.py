@@ -964,8 +964,8 @@ class TestIsolationExposition:
         assert client.get("/api/companies",
                           headers={"Authorization": f"Bearer {jeton}"}).json() == []
 
-    def test_repli_dev_preserve(self, client, db: Session, ctx: dict):
-        # Hors exposition : comportement historique (aucune affectation requise).
+    def test_repli_dev_interdit_sans_affectation(self, client, db: Session, ctx: dict):
+        # WORKSPACE : refus sans affectation, même en développement.
         _connecter(client)
         jeton = self._jeton(client)
         reponse = client.post(
@@ -976,7 +976,7 @@ class TestIsolationExposition:
         assert reponse.status_code == 201
         jeton2 = self._jeton(client, "legacy@test.ma", "phrase de passe historique ici")
         assert client.get("/api/invoices",
-                          headers={"Authorization": f"Bearer {jeton2}"}).status_code == 200
+                          headers={"Authorization": f"Bearer {jeton2}"}).status_code == 403
 
     @staticmethod
     def _jeton(client, email="admin@test.ma", password="MotDePasse123") -> str:
@@ -1029,6 +1029,6 @@ class TestMigrationIam:
         assert "user_sessions" not in noms2
         with moteur.begin() as cx:
             assert cx.execute(text("SELECT COUNT(*) FROM users")).scalar() == 1
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, self.REVISION_IAM)
         noms3 = set(inspect(create_engine(f"sqlite:///{cible.as_posix()}")).get_table_names())
         assert "user_sessions" in noms3

@@ -29,7 +29,8 @@
           <td>{{ u.full_name }}</td>
           <td class="code">{{ u.email }}</td>
           <td>
-            {% for code in u.role_codes | sort %}
+            {% if u.id in workspace_platform_users %}<span class="badge badge-blue">Plateforme</span>{% endif %}
+            {% for code in workspace_user_roles.get(u.id, []) | sort %}
             <span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(code, code) }}</span>
             {% endfor %}
           </td>
@@ -117,7 +118,7 @@
                    {{ 'checked' if r.code == 'COMPTABLE' }}>
             <strong>{{ ROLE_LABELS_WEB.get(r.code, r.name) }}</strong>
             <span class="field-help" style="display:inline">
-              {% if r.code == 'ADMIN' %}— gestion complète, sociétés et utilisateurs
+              {% if r.code == 'ADMIN' %}— gestion métier du dossier
               {% elif r.code == 'EXPERT_COMPTABLE' %}— validation, clôture, états
               {% elif r.code == 'COMPTABLE' %}— saisie, factures, règlements
               {% elif r.code == 'CAISSIER' %}— règlements de trésorerie
@@ -147,7 +148,8 @@
           <tr><td>Enregistrer un règlement</td><td>Admin, Expert-comptable, Comptable, Caissier</td></tr>
           <tr><td>Saisir et valider une écriture</td><td>Admin, Expert-comptable, Comptable</td></tr>
           <tr><td>Clôturer / verrouiller un exercice</td><td>Admin, Expert-comptable</td></tr>
-          <tr><td>Gérer la société et les utilisateurs</td><td>Administrateur</td></tr>
+          <tr><td>Gérer le dossier</td><td>Administrateur du dossier</td></tr>
+          <tr><td>Gérer les identités globales</td><td>Administrateur plateforme</td></tr>
         </tbody>
       </table>
       <div class="body">

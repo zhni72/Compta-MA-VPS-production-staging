@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Organisations et habilitations</h1>
+<p>Les droits sont attribués par dossier. Les comptes personnels et leur sécurité restent gérés par la plateforme.</p>
+{% if platform %}<p>Administration plateforme : rattachez les identités existantes à une organisation par leur identifiant, disponible dans <a href="/parametres/utilisateurs">Utilisateurs &amp; rôles</a>.</p>{% endif %}
+{% for v in views %}
+<section class="card" aria-labelledby="org-{{ v.org.id }}">
+<h2 id="org-{{ v.org.id }}">{{ v.org.name }} — #{{ v.org.id }}</h2>
+{% if platform %}
+<details><summary>Rattachement ou suspension organisationnelle</summary>
+<form method="post" action="/parametres/espaces/{{ v.org.id }}/membres">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Identifiant utilisateur <input name="target_id" type="number" min="1" required></label>
+<label>Appartenance <select name="active"><option value="true">Active</option><option value="false">Suspendue</option></select></label>
+<label><input name="org_admin" type="checkbox" value="true"> Administrateur de l'organisation</label>
+<label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" required></label>
+<label>Code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" required></label>
+<button type="submit" class="btn">Valider le rattachement</button>
+</form></details>
+{% endif %}
+{% for membership, uid, name, email in v.members %}
+<div class="card"><h3>{{ name }} (#{{ uid }})</h3><p>{{ email }} — {{ 'Actif' if membership.is_active else 'Suspendu' }}{% if membership.is_org_admin %} — Administration organisation{% endif %}</p>
+{% for c in v.companies %}
+<p><strong>{{ c.name }}</strong> : {{ v.roles.get((c.id,uid),[]) | sort | join(', ') or 'Aucun rôle' }}</p>
+{% if membership.is_active and uid != user.id and (platform or not membership.is_org_admin) %}
+<details><summary>Modifier les rôles de {{ c.name }}</summary>
+<form method="post" action="/parametres/espaces/{{ v.org.id }}/membres/{{ uid }}/roles">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="company_id" value="{{ c.id }}">
+<fieldset><legend>Rôles dans ce dossier</legend>{% for role in roles %}<label><input type="checkbox" name="codes" value="{{ role }}" {% if role in v.roles.get((c.id,uid),[]) %}checked{% endif %}> {{ role }}</label>{% endfor %}</fieldset>
+<p>Sans rôle sélectionné, les droits du dossier seront retirés.</p>
+<label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" required></label>
+<label>Code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" required></label>
+<button type="submit" class="btn">Enregistrer les rôles</button>
+</form></details>
+{% endif %}
+{% endfor %}</div>
+{% else %}<p>Aucun membre.</p>{% endfor %}
+</section>
+{% endfor %}
+{% endblock %}

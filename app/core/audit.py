@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.audit import AuditLog
+from app.models.company import Company
 
 
 def log_action(
@@ -23,13 +24,22 @@ def log_action(
     company_id: int | None = None,
     payload: dict[str, Any] | None = None,
     ip_address: str | None = None,
+    organization_id: int | None = None,
 ) -> AuditLog:
     """Ajoute une entree d'audit a la session courante (sans commit).
 
     L'appelant est responsable du commit, afin que l'audit soit enregistre dans
     la meme transaction que l'operation qu'il decrit.
     """
+    if company_id is not None:
+        company = db.get(Company, company_id)
+        if company is None or company.organization_id is None:
+            raise ValueError("Dossier sans organisation pour audit")
+        if organization_id is not None and organization_id != company.organization_id:
+            raise ValueError("Organisation incompatible avec le dossier")
+        organization_id = company.organization_id
     entry = AuditLog(
+        organization_id=organization_id,
         action=action,
         entity=entity,
         entity_id=None if entity_id is None else str(entity_id),

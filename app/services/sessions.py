@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import settings
 from app.core.security import create_access_token, decode_token
@@ -72,7 +72,13 @@ def _now() -> datetime:
 
 def is_privileged(user: User) -> bool:
     """Vrai pour SUPERADMIN et rôles à privilèges sensibles."""
-    return bool(user.is_superadmin or user.role_codes.intersection(PRIVILEGED_ROLES))
+    from app.core.workspace_policy import any_effective_roles, is_platform_admin
+    from app.services.workspace_admin import managed_organizations
+    db = object_session(user)
+    # Si un utilisateur détaché est rencontré, appliquer la politique MFA stricte.
+    return bool(db is None or user.is_superadmin or is_platform_admin(db, user.id)
+                or managed_organizations(db, user.id)
+                or any_effective_roles(db, user.id).intersection(PRIVILEGED_ROLES))
 
 
 def mfa_required_for(user: User) -> bool:

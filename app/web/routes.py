@@ -19,6 +19,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.services.accounts import account_query, account_label, count_accounts
+from app.core.workspace_policy import accessible_company_ids, can_access, is_platform_admin, any_effective_roles
 from app.core.rate_limit import (
     LOGIN_ACCOUNT_LIMIT,
     LOGIN_IP_LIMIT,
@@ -356,15 +358,20 @@ def tableau_de_bord(
     request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    from app.services.workspace_admin import managed_organizations
+    try:
+        company = get_web_company(request, db, user)
+    except NotAuthorized:
+        # L'administration d'organisation ne confère aucun accès comptable.
+        if managed_organizations(db, user.id):
+            return RedirectResponse('/parametres/espaces', status_code=303)
+        raise
     if company is None:
-        return redirect_to(
-            "/parametres/societe",
-            "Aucun dossier comptable : créez la fiche de votre société.",
-            "warning",
-        )
+        if is_platform_admin(db, user.id):
+            return RedirectResponse('/parametres/espaces', status_code=303)
+        raise NotAuthorized()
     exercice = year or current_year(company, db)
     debut, fin = year_bounds(exercice)
 
@@ -789,9 +796,7 @@ def valider_facture(
     facture = db.get(Invoice, invoice_id)
     if facture is None or facture.company_id != company.id:
         return redirect_to("/factures", "Facture introuvable.", "error")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE")):
         return redirect_to(
             f"/factures/{invoice_id}",
             "Votre rôle ne permet pas de valider une facture.",
@@ -825,9 +830,7 @@ def regler_facture(
     facture = db.get(Invoice, invoice_id)
     if facture is None or facture.company_id != company.id:
         return redirect_to("/factures", "Facture introuvable.", "error")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE", "CAISSIER")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE", "CAISSIER")):
         return redirect_to(
             f"/factures/{invoice_id}",
             "Votre rôle ne permet pas d'enregistrer un règlement.",
@@ -866,9 +869,7 @@ def annuler_facture(
     facture = db.get(Invoice, invoice_id)
     if facture is None or facture.company_id != company.id:
         return redirect_to("/factures", "Facture introuvable.", "error")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE")):
         return redirect_to(
             f"/factures/{invoice_id}",
             "Votre rôle ne permet pas d'annuler une facture.",
@@ -1032,7 +1033,7 @@ def formulaire_ecriture(
     journaux = db.execute(
         select(Journal).where(Journal.company_id == company.id).order_by(Journal.code)
     ).scalars().all()
-    comptes = db.execute(select(Account).order_by(Account.number)).scalars().all()
+    comptes = db.execute(account_query(company.id).order_by(Account.number)).all()
     return render(
         request,
         "ecritures_formulaire.html",
@@ -1162,14 +1163,16 @@ def liste_comptes(
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
-    stmt = select(Account).order_by(Account.number)
+    if company is None:
+        raise NotAuthorized()
+    stmt = account_query(company.id).order_by(Account.number)
     if prefix:
         stmt = stmt.where(Account.number.like(f"{prefix}%"))
     if account_class.isdigit():
         stmt = stmt.where(Account.account_class == int(account_class))
     if search:
-        stmt = stmt.where(Account.label.ilike(f"%{search}%"))
-    comptes = db.execute(stmt.limit(500)).scalars().all()
+        stmt = stmt.where(account_label().ilike(f"%{search}%"))
+    comptes = db.execute(stmt.limit(500)).all()
     return render(
         request,
         "comptes_liste.html",
@@ -1181,7 +1184,7 @@ def liste_comptes(
         prefix=prefix,
         account_class=account_class,
         search=search,
-        total_comptes=db.execute(select(func.count()).select_from(Account)).scalar_one(),
+        total_comptes=count_accounts(db, company_id=company.id),
     )
 
 
@@ -1195,7 +1198,9 @@ def creer_compte(
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     try:
-        ensure_account(db, number.strip(), label=label.strip(), is_collectif=is_collectif == "1")
+        if company is None:
+            raise NotAuthorized()
+        ensure_account(db, number.strip(), label=label.strip(), is_collectif=is_collectif == "1", company_id=company.id)
         db.commit()
     except (InvalidAccountNumber, ValueError) as exc:
         db.rollback()
@@ -1290,8 +1295,8 @@ def page_grand_livre(
         else None
     )
     comptes = db.execute(
-        select(Account).order_by(Account.number).limit(400)
-    ).scalars().all()
+        account_query(company.id).order_by(Account.number).limit(400)
+    ).all()
     return render(
         request,
         "etats_grand_livre.html",
@@ -1625,6 +1630,15 @@ def telecharger_tva_edi(
 # ---------------------------------------------------------------------------
 # Parametres : societe, exercices, utilisateurs
 # ---------------------------------------------------------------------------
+@router.post("/workspace/dossier")
+def choisir_dossier(company_id: int = Form(...), user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    if company_id not in accessible_company_ids(db, user.id):
+        raise NotAuthorized()
+    response = RedirectResponse("/parametres/societe", status_code=303)
+    response.set_cookie(COMPANY_COOKIE, str(company_id), httponly=True, samesite="lax", secure=not settings.debug)
+    return response
+
+
 @router.get("/parametres/societe", response_class=HTMLResponse)
 def page_societe(
     request: Request,
@@ -1633,11 +1647,7 @@ def page_societe(
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     societes_q = select(Company).order_by(Company.id)
-    if not user.is_superadmin:
-        if user.company_ids:
-            societes_q = societes_q.where(Company.id.in_(user.company_ids))
-        elif settings.is_demo or settings.environment == "production":
-            societes_q = societes_q.where(Company.id == -1)
+    societes_q = societes_q.where(Company.id.in_(accessible_company_ids(db, user.id)))
     return render(
         request,
         "parametres_societe.html",
@@ -1646,9 +1656,7 @@ def page_societe(
         title="Fiche de la société",
         active="societe",
         societes=db.execute(societes_q).scalars().all(),
-        total_comptes_plan=db.execute(
-            select(func.count()).select_from(Account)
-        ).scalar_one(),
+        total_comptes_plan=count_accounts(db, company_id=company.id) if company else 0,
         exercices=db.execute(
             select(FiscalYear).where(FiscalYear.company_id == (company.id if company else -1)).order_by(FiscalYear.year.desc())
         ).scalars().all(),
@@ -1678,9 +1686,7 @@ def enregistrer_societe(
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     """Cree la societe si elle n'existe pas, sinon met a jour sa fiche."""
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     if company is None:
         company = Company(name=name.strip())
@@ -1771,9 +1777,7 @@ def creer_exercice(
 ) -> RedirectResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     get_or_create_fiscal_year(db, company, year)
     db.commit()
@@ -1806,6 +1810,8 @@ def page_utilisateurs(
         active="utilisateurs",
         utilisateurs=utilisateurs,
         roles=roles,
+        workspace_user_roles={u.id: sorted(any_effective_roles(db, u.id)) for u in utilisateurs},
+        workspace_platform_users={u.id for u in utilisateurs if is_platform_admin(db, u.id)},
         mfa_actifs=mfa_actifs,
         statuts=COMPTE_STATUT_LABELS,
     )
@@ -1823,7 +1829,7 @@ def creer_compte_utilisateur(
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     roles_choisis = tuple(roles) or ("COMPTABLE",)
     # Attribution ADMIN : ré-authentification exigée (opération sensible).
@@ -1901,7 +1907,7 @@ def suspendre_compte(
     from app.core.audit import log_action
     from app.models import COMPTE_SUSPENDU
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
@@ -1926,7 +1932,7 @@ def activer_compte(
     from app.core.audit import log_action
     from app.models import COMPTE_ACTIF
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
@@ -1949,7 +1955,7 @@ def expirer_compte(
     from app.core.audit import log_action
     from app.models import COMPTE_EXPIRE
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
@@ -1977,7 +1983,7 @@ def prolonger_compte(
     from app.core.audit import log_action
     from app.models import COMPTE_ACTIF
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
@@ -2009,7 +2015,7 @@ def revoquer_sessions_compte(
 ) -> RedirectResponse:
     from app.core.audit import log_action
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = db.get(User, user_id)
     if cible is None:
@@ -2062,7 +2068,7 @@ def reinitialiser_mfa_compte(
         verify_actor_totp,
     )
 
-    if not user.is_superadmin and not user.role_codes.intersection(("ADMIN",)):
+    if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     if not verify_password(reauth_password or "", user.password_hash):
         logger.warning(
@@ -2425,7 +2431,7 @@ def formulaire_immobilisation(
         return redirection
     comptes = list(
         db.execute(
-            select(Account.number, Account.label)
+            account_query(company.id).with_only_columns(Account.number, account_label().label("label"))
             .where(
                 Account.number.like("2%"),
                 ~Account.number.like("28%"),
@@ -2586,7 +2592,7 @@ def fiche_immobilisation(
             exercice=exercice,
             fiche=fiche,
             plan=immobilisations.plan_amortissement(fiche),
-            comptes=immobilisations.comptes_immobilisation(db, fiche.account_number),
+            comptes=immobilisations.comptes_immobilisation(db, fiche.account_number, company_id=fiche.company_id),
             cumul=immobilisations.amortissements_cumules(fiche),
             vnc=immobilisations.valeur_nette_comptable(fiche),
             dotation_annee=(
@@ -2951,9 +2957,7 @@ def sceller_la_piste(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     resultat = piste.sceller_ecritures(db, company.id)
     db.commit()
@@ -3002,7 +3006,7 @@ def page_rapprochement(
         a_rapprocher=banking.lignes_a_rapprocher(db, courant) if courant else [],
         comptes_tresorerie=list(
             db.execute(
-                select(Account.number, Account.label)
+                account_query(company.id).with_only_columns(Account.number, account_label().label("label"))
                 .where(Account.number.like("51%"))
                 .order_by(Account.number)
             ).all()
@@ -3154,9 +3158,7 @@ def cloturer_exercice_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     try:
         resultat = cloture.cloturer_exercice(db, company, year, user_id=user.id)
@@ -3193,9 +3195,7 @@ def verrouiller_periode_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     try:
         verrou = verrous.verrouiller_periode(
@@ -3240,9 +3240,7 @@ def changer_statut_exercice(
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     if statut not in ("open", "closed", "locked"):
         return redirect_to("/parametres/exercices", "Statut invalide.", "error")
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     exercice = selected_fiscal_year(db, company, year)
     if exercice is None:
@@ -3299,9 +3297,7 @@ def deverrouiller_periode_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(
-        ("ADMIN", "EXPERT_COMPTABLE")
-    ):
+    if company is None or not can_access(db, user.id, company.id, *("ADMIN", "EXPERT_COMPTABLE")):
         raise NotAuthorized()
     verrou = db.get(PeriodLock, lock_id)
     if verrou is None or verrou.company_id != company.id:
@@ -4241,7 +4237,7 @@ def liasse_enregistrer_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(ROLES_LIASSE):
+    if company is None or not can_access(db, user.id, company.id, *ROLES_LIASSE):
         raise NotAuthorized()
     modele_choisi = modele or liasse_edi.MODELE_PAR_DEFAUT
     try:
@@ -4290,7 +4286,7 @@ def liasse_depot_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    if not user.is_superadmin and not user.role_codes.intersection(ROLES_DEPOT_LIASSE):
+    if company is None or not can_access(db, user.id, company.id, *ROLES_DEPOT_LIASSE):
         raise NotAuthorized()
     declaration = liasse_edi.declaration_liasse(db, company.id, year)
     if declaration is None:

@@ -115,14 +115,9 @@ def compte_provision(stock_account: str) -> str:
     return PROVISION_PAR_FAMILLE.get(famille, "3911")
 
 
-def _compte_existe(db: Session, compte: str | None) -> bool:
-    """Vrai si le compte figure au plan comptable charge."""
-    if not compte:
-        return False
-    return (
-        db.execute(select(Account.number).where(Account.number == compte)).scalar_one_or_none()
-        is not None
-    )
+def _compte_existe(db: Session, compte: str | None, *, company_id: int) -> bool:
+    from app.services.accounts import find_account
+    return bool(compte and find_account(db, compte, company_id=company_id) is not None)
 
 
 def get_item(db: Session, company_id: int, reference: int | str) -> StockItem:
@@ -183,7 +178,7 @@ def creer_article(
             f"Compte {stock_account} invalide : un article est suivi par un compte de "
             "stock de classe 3 (actif circulant)."
         )
-    if not _compte_existe(db, str(stock_account)):
+    if not _compte_existe(db, str(stock_account), company_id=company.id):
         raise StockError(
             f"Compte {stock_account} absent du plan comptable : chargez le plan PCGE "
             "avant de creer un article."
@@ -194,6 +189,9 @@ def creer_article(
         )
     ).scalar_one_or_none() is not None:
         raise StockError(f"La reference {reference} existe deja pour ce dossier.")
+    for numero in (purchase_account, sale_account):
+        if numero is not None and not _compte_existe(db, numero, company_id=company.id):
+            raise StockError("Compte non autorisé dans ce dossier")
     article = StockItem(
         company_id=company.id,
         reference=reference.strip(),
@@ -210,7 +208,7 @@ def creer_article(
     db.add(article)
     db.flush()
     compte_variation_article = compte_variation(article.stock_account)
-    if not _compte_existe(db, compte_variation_article):
+    if not _compte_existe(db, compte_variation_article, company_id=article.company_id):
         log_action(
             db,
             action="STOCK_WARNING",
@@ -539,7 +537,7 @@ def comptabiliser_mouvement(
         raise StockError("Article du mouvement introuvable")
     compte_stock = article.stock_account
     compte_variation_article = compte_variation(compte_stock)
-    if not _compte_existe(db, compte_variation_article):
+    if not _compte_existe(db, compte_variation_article, company_id=article.company_id):
         raise StockError(
             f"Compte de variation {compte_variation_article} absent du plan comptable."
         )
@@ -921,9 +919,9 @@ def provisionner_stock(
             "aucune ecriture a passer."
         )
     compte_prov = compte_provision(article.stock_account)
-    if not _compte_existe(db, compte_prov):
+    if not _compte_existe(db, compte_prov, company_id=article.company_id):
         raise StockError(f"Compte de provision {compte_prov} absent du plan comptable.")
-    if not _compte_existe(db, COMPTE_DOTATION_DEPRECIATION):
+    if not _compte_existe(db, COMPTE_DOTATION_DEPRECIATION, company_id=article.company_id):
         raise StockError(
             f"Compte de dotation {COMPTE_DOTATION_DEPRECIATION} absent du plan comptable."
         )

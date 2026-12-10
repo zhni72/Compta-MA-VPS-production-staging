@@ -129,9 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         if cible is None:
             print(f"REFUS : compte introuvable : {email} (aucune écriture).")
             return 2
-        if not cible.is_active or not (
-            "ADMIN" in cible.role_codes or cible.is_superadmin
-        ):
+        from app.core.workspace_policy import is_platform_admin
+        if not is_platform_admin(db, cible.id):
             print("REFUS : compte administratif non actif ou non autorise.")
             return 2
         enrolement = db.get(UserTotp, cible.id)

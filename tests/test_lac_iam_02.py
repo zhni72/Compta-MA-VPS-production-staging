@@ -195,6 +195,9 @@ class TestS03ReinitAdmin:
 
     def test_superadmin_protege(self, client, db: Session, ctx):
         acteur = _cible(db, ctx, roles=("ADMIN",), email="admin2@test.ma")
+        from app.models.workspace import PlatformAdminAssignment
+        db.add(PlatformAdminAssignment(user_id=acteur.id))
+        db.commit()
         superadmin = _cible(db, ctx, roles=("ADMIN",), email="super@test.ma",
                             is_superadmin=True)
         _activer_mfa(db, superadmin)
@@ -405,7 +408,7 @@ def _charger_outil():
 class TestS05OutilCli:
     MOT_DE_PASSE = "MotDePasse123"
 
-    def _base_demo(self, tmp_path) -> tuple[str, int]:
+    def _base_demo(self, tmp_path, *, platform=True) -> tuple[str, int]:
         """Base SQLite isolée : un compte DEMO autorisé, une session ouverte."""
         url = f"sqlite:///{(tmp_path / 'demo.db').as_posix()}"
         moteur = create_engine(url, future=True)
@@ -416,6 +419,9 @@ class TestS05OutilCli:
                 session, "demo.admin1@lacompta.ma", self.MOT_DE_PASSE,
                 full_name="Demo Admin", roles=("ADMIN",),
             )
+            if platform:
+                from app.models.workspace import PlatformAdminAssignment
+                session.add(PlatformAdminAssignment(user_id=utilisateur.id))
             session.commit()
             create_session(session, utilisateur)
             return url, utilisateur.id
@@ -498,12 +504,13 @@ class TestS05OutilCli:
         assert "operateur obligatoire" in capsys.readouterr().out
 
     def test_refus_role_non_admin(self, tmp_path, monkeypatch, capsys):
-        url, cible_id = self._base_demo(tmp_path)
+        url, cible_id = self._base_demo(tmp_path, platform=False)
         moteur = create_engine(url, future=True)
 
         with Session(moteur) as session:
             cible = session.get(User, cible_id)
-            cible.roles.clear()
+            # L’ancien rôle ADMIN demeure présent : il ne confère aucun droit plateforme.
+            assert "ADMIN" in cible.role_codes
             cible.is_superadmin = False
             session.commit()
 

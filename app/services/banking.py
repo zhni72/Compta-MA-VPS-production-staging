@@ -119,6 +119,9 @@ def importer_releve(
         raise BankingError("Un releve doit contenir au moins une ligne.")
     if date_to < date_from:
         raise BankingError("La periode du releve est incoherente (fin avant debut).")
+    from app.services.accounts import find_account
+    if find_account(db, account_number, company_id=company.id) is None:
+        raise BankingError("Compte bancaire non autorisé dans ce dossier")
     statement = BankStatement(
         company_id=company.id,
         account_number=str(account_number).strip(),

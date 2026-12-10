@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core.rates_ma import money
 from app.models import ENTRY_STATUS_VALIDATED, Account, Entry, EntryLine, Journal
+from app.models.workspace import CompanyAccount
+from app.services.accounts import account_label
 
 
 def year_bounds(year: int) -> tuple[date, date]:
@@ -32,26 +34,29 @@ def movements(
     stmt = (
         select(
             EntryLine.account_number,
-            Account.label,
+            account_label(),
             Account.account_class,
             func.sum(EntryLine.debit),
             func.sum(EntryLine.credit),
         )
         .join(Entry, Entry.id == EntryLine.entry_id)
         .join(Account, Account.number == EntryLine.account_number)
+        .outerjoin(CompanyAccount, (CompanyAccount.account_id == Account.id) & (CompanyAccount.company_id == Entry.company_id))
         .where(
             Entry.company_id == company_id,
             Entry.status == ENTRY_STATUS_VALIDATED,
             Entry.entry_date >= date_from,
             Entry.entry_date <= date_to,
         )
-        .group_by(EntryLine.account_number, Account.label, Account.account_class)
+        .group_by(EntryLine.account_number, account_label(), Account.account_class)
         .order_by(EntryLine.account_number)
     )
     if prefix:
         stmt = stmt.where(EntryLine.account_number.like(f"{prefix}%"))
     rows: list[dict] = []
     for number, label, account_class, debit, credit in db.execute(stmt).all():
+        if label is None:
+            raise ValueError("Compte privé non rattaché : état comptable bloqué")
         debit_value = money(debit or 0)
         credit_value = money(credit or 0)
         rows.append(

@@ -171,20 +171,12 @@ def comptes_amortissement(account_number: str) -> dict:
     }
 
 
-def _compte_existe(db: Session, compte: str | None) -> bool:
-    """Vrai si le compte figure au plan comptable charge."""
-    if not compte:
-        return False
-    return (
-        db.execute(
-            select(Account.number).where(Account.number == compte)
-        ).scalar_one_or_none()
-        is not None
-    )
+def _compte_existe(db: Session, compte: str | None, *, company_id: int) -> bool:
+    from app.services.accounts import find_account
+    return bool(compte and find_account(db, compte, company_id=company_id) is not None)
 
 
-
-def comptes_immobilisation(db: Session, account_number: str) -> dict:
+def comptes_immobilisation(db: Session, account_number: str, *, company_id: int) -> dict:
     """Comptes d'amortissement/dotation **verifies dans le plan**, avec avertissement.
 
     Complete `comptes_amortissement` en controlant l'existence des comptes derives :
@@ -198,14 +190,14 @@ def comptes_immobilisation(db: Session, account_number: str) -> dict:
         return resultat
     numero = racine4(account_number)
     famille = numero[:2]
-    if not _compte_existe(db, resultat["amortissement"]):
+    if not _compte_existe(db, resultat["amortissement"], company_id=company_id):
         resultat["amortissable"] = False
         resultat["avertissement"] = (
             f"Compte d'amortissement {resultat['amortissement']} absent du plan : "
             "verifier le plan comptable avant de constater une dotation."
         )
         return resultat
-    if not _compte_existe(db, resultat["dotation"]):
+    if not _compte_existe(db, resultat["dotation"], company_id=company_id):
         repli = REPLI_DOTATION.get(famille)
         resultat["dotation"] = repli
         resultat["avertissement"] = (
@@ -455,7 +447,7 @@ def creer_immobilisation(
     ``compte_amortissement`` / ``compte_dotation`` permettent de forcer les comptes
     derives du PCGE (cas des comptes non derives par la structure du plan).
     """
-    info = comptes_immobilisation(db, account_number)
+    info = comptes_immobilisation(db, account_number, company_id=company.id)
     montant_origine = money(valeur_origine)
     montant_residuel = money(valeur_residuelle)
     coefficient_final = coefficient
@@ -472,11 +464,22 @@ def creer_immobilisation(
         mode=mode,
         amortissable=info["amortissable"],
     )
-    if not _compte_existe(db, str(account_number)):
+    if not _compte_existe(db, str(account_number), company_id=company.id):
         raise AccountingError(
             f"Compte {account_number} absent du plan comptable : chargez le plan PCGE "
             "(outil tools/charger_plan_comptable.py) avant de creer une fiche."
         )
+    from app.models import ThirdParty, Invoice
+    if third_party_id is not None:
+        party = db.get(ThirdParty, third_party_id)
+        if party is None or party.company_id != company.id:
+            raise AccountingError('Tiers non autorisé dans ce dossier')
+    if invoice_id is not None:
+        invoice = db.get(Invoice, invoice_id)
+        if invoice is None or invoice.company_id != company.id:
+            raise AccountingError('Facture non autorisée dans ce dossier')
+    if tva_compte is not None and not _compte_existe(db, tva_compte, company_id=company.id):
+        raise AccountingError('Compte TVA non autorisé dans ce dossier')
     asset = Asset(
         company_id=company.id,
         code=code
@@ -683,7 +686,7 @@ def comptabiliser_dotation(
 
     Retourne le detail de l'operation (annuite, cumul, VNC, ecriture).
     """
-    info = comptes_immobilisation(db, asset.account_number)
+    info = comptes_immobilisation(db, asset.account_number, company_id=asset.company_id)
     if not info["amortissable"]:
         raise AccountingError(
             f"Immobilisation {asset.code} non amortissable : {info['motif']}"
@@ -932,9 +935,9 @@ def _sortir_actif(
         raise AccountingError(
             "La mise au rebut exige un motif (justificatif de sortie de l'actif)."
         )
-    info = comptes_immobilisation(db, asset.account_number)
+    info = comptes_immobilisation(db, asset.account_number, company_id=asset.company_id)
     compte_vna_actif = compte_vna(asset.account_number)
-    if not _compte_existe(db, compte_vna_actif):
+    if not _compte_existe(db, compte_vna_actif, company_id=asset.company_id):
         raise AccountingError(
             f"Compte de VNA {compte_vna_actif} absent du plan comptable."
         )
@@ -1236,9 +1239,9 @@ def etat_immobilisations(db: Session, company_id: int, exercice: int) -> dict:
         if asset.disposal_date is not None and asset.disposal_date.year <= exercice:
             continue
         cle = racine4(asset.account_number)
-        libelle = db.execute(
-            select(Account.label).where(Account.number == cle)
-        ).scalar_one_or_none()
+        from app.services.accounts import find_account
+        compte = find_account(db, cle, company_id=company_id)
+        libelle = compte.label if compte else None
         poste = postes.setdefault(
             cle,
             {
@@ -1410,7 +1413,7 @@ def controles_immobilisations(
         )
 
     for asset in list_assets(db, company_id):
-        info = comptes_immobilisation(db, asset.account_number)
+        info = comptes_immobilisation(db, asset.account_number, company_id=asset.company_id)
         if info["avertissement"]:
             ajouter(
                 "avertissement",

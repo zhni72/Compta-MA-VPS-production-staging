@@ -1967,7 +1967,7 @@ def pdf_plan_amortissement(db: Session, company: Company, asset) -> bytes:
     from app.services.assets import comptes_immobilisation, plan_amortissement
 
     plan = plan_amortissement(asset)
-    comptes = comptes_immobilisation(db, asset.account_number)
+    comptes = comptes_immobilisation(db, asset.account_number, company_id=asset.company_id)
     provisoire = mention_provisoire(db, company.id, asset.acquisition_date.year)
     mode = "lineaire" if asset.mode == "lineaire" else "degressif"
     if asset.mode == "degressif" and asset.coefficient:

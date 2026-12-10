@@ -76,7 +76,7 @@ def test_reader_web_and_api_denied(db,sample):
     assert client.get("/etats/balance").status_code==200
     assert db.execute(select(func.count()).select_from(User)).scalar_one()==len(users)
 
-@pytest.mark.parametrize("role,admin,sales,accounting,tiers",[("ADMIN",True,True,True,True),("EXPERT_COMPTABLE",False,True,True,True),("COMPTABLE",False,True,True,True),("COMMERCIAL",False,True,False,True),("CAISSIER",False,False,False,True),("LECTEUR",False,False,False,False)])
+@pytest.mark.parametrize("role,admin,sales,accounting,tiers",[("ADMIN",False,True,True,True),("EXPERT_COMPTABLE",False,True,True,True),("COMPTABLE",False,True,True,True),("COMMERCIAL",False,True,False,True),("CAISSIER",False,False,False,True),("LECTEUR",False,False,False,False)])
 def test_role_matrix(sample,role,admin,sales,accounting,tiers):
     client,a,b,users,password=sample
     login(client,users[role],password)

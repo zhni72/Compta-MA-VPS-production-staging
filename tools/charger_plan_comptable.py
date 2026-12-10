@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import os
 import shutil
 import sys
@@ -83,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Plan comptable introuvable : {source}", file=sys.stderr)
         return 2
 
+    data = source.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(data).hexdigest() != hashlib.sha256(CSV_DEFAUT.read_bytes().replace(b"\r\n", b"\n")).hexdigest():
+        print("REFUS : seuls les comptes du referentiel versionne peuvent etre charges.", file=sys.stderr)
+        return 2
+
     sys.path.insert(0, str(PROJET))
     from sqlalchemy import select  # noqa: PLC0415
 
@@ -94,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     creer_tables_dev(engine)
     comptes = lire_plan(source)
     mode = "ECRITURE REELLE" if args.appliquer else "SIMULATION (aucune ecriture)"
-    print(f"Base cible : {settings.database_url}")
+    from sqlalchemy.engine import make_url
+    print(f"Base cible : {make_url(settings.database_url).render_as_string(hide_password=True)}")
     print(f"Plan source: {source} ({len(comptes)} comptes)")
     print(f"Mode       : {mode}\n")
 
@@ -118,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                 db.add(
                     Account(
                         number=compte["number"],
+                        is_standard=True,
                         label=libelle,
                         account_class=int(compte["number"][0]),
                         is_collectif=compte["is_collectif"],
@@ -125,6 +133,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 crees += 1
                 continue
+            if not actuel.is_standard:
+                db.rollback()
+                print("REFUS : collision compte prive / referentiel", file=sys.stderr)
+                return 2
             if args.sans_etiquettes:
                 continue
             if actuel.label != libelle or actuel.is_collectif != compte["is_collectif"]:

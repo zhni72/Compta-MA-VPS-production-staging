@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_roles
+from app.api.deps import get_current_user, require_path_company_roles, require_platform_admin
+from app.core.workspace_policy import accessible_company_ids
 from app.api.errors import http_error
 from app.db.seed import create_company, get_or_create_fiscal_year
 from app.db.session import get_db
@@ -21,24 +22,8 @@ router = APIRouter(prefix="/companies", tags=["societes"])
 def list_companies(
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[Company]:
-    # LAC-DEMO-06 : un utilisateur affecté ne liste que ses dossiers.
-    # LAC-IAM-01 (E) : en exposition, sans affectation = liste vide.
-    from app.core.config import settings
-
-    assigned = set(user.company_ids or set())
-    if not user.is_superadmin and assigned:
-        return list(
-            db.execute(
-                select(Company).where(Company.id.in_(assigned)).order_by(Company.id)
-            ).scalars()
-        )
-    if (
-        not user.is_superadmin
-        and not assigned
-        and (settings.is_demo or settings.environment == "production")
-    ):
-        return []
-    return list(db.execute(select(Company).order_by(Company.id)).scalars())
+    assigned = accessible_company_ids(db, user.id)
+    return list(db.execute(select(Company).where(Company.id.in_(assigned)).order_by(Company.id)).scalars())
 
 
 @router.post(
@@ -50,7 +35,7 @@ def list_companies(
 def add_company(
     payload: CompanyCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("ADMIN")),
+    _: User = Depends(require_platform_admin),
 ) -> Company:
     data = payload.model_dump(exclude={"fiscal_year"})
     try:
@@ -65,31 +50,16 @@ def add_company(
     return company
 
 
-def _exiger_dossier(user: User, company_id: int) -> None:
-    """Refuse l'accès direct à un dossier non affecté (IDOR, fail-closed)."""
-    from app.core.config import settings
-
-    assigned = set(user.company_ids or set())
-    if user.is_superadmin:
-        return
-    if assigned and company_id not in assigned:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accès refusé : dossier non affecté à cet utilisateur",
-        )
-    # LAC-IAM-01 (E) : en exposition, sans affectation = aucun dossier direct.
-    if not assigned and (settings.is_demo or settings.environment == "production"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accès refusé : aucun dossier affecté à cet utilisateur",
-        )
+def _exiger_dossier(db: Session, user: User, company_id: int) -> None:
+    if company_id not in accessible_company_ids(db, user.id):
+        raise HTTPException(status_code=403, detail="Dossier non autorisé")
 
 
 @router.get("/{company_id}", response_model=CompanyRead, summary="Detail d'une societe")
 def get_company(
     company_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> Company:
-    _exiger_dossier(user, company_id)
+    _exiger_dossier(db, user, company_id)
     company = db.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Societe introuvable")
@@ -104,7 +74,7 @@ def get_company(
 def list_fiscal_years(
     company_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[FiscalYear]:
-    _exiger_dossier(user, company_id)
+    _exiger_dossier(db, user, company_id)
     return list(
         db.execute(
             select(FiscalYear)
@@ -124,11 +94,11 @@ def add_fiscal_year(
     company_id: int,
     payload: FiscalYearCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
+    user: User = Depends(require_path_company_roles("ADMIN", "EXPERT_COMPTABLE")),
 ) -> FiscalYear:
     # SEC01 : l'ouverture d'un exercice ne franchit jamais le perimetre du dossier
     # affecte (meme controle que les routes de lecture / mutation voisines).
-    _exiger_dossier(user, company_id)
+    _exiger_dossier(db, user, company_id)
     company = db.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Societe introuvable")
@@ -148,11 +118,11 @@ def change_fiscal_year_status(
     year: int,
     new_status: str,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles("ADMIN", "EXPERT_COMPTABLE")),
+    user: User = Depends(require_path_company_roles("ADMIN", "EXPERT_COMPTABLE")),
 ) -> FiscalYear:
     # SEC01 : la cloture / le verrouillage d'un exercice reste dans le perimetre
     # du dossier affecte (aucun effet sur un dossier tiers).
-    _exiger_dossier(user, company_id)
+    _exiger_dossier(db, user, company_id)
     if new_status not in ("open", "closed", "locked"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

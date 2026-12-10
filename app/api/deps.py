@@ -10,7 +10,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.access_policy import has_roles
+from app.core.workspace_policy import accessible_company_ids, can_access, is_platform_admin
 from app.core.config import settings
 from app.core.security import decode_token
 from app.db.session import get_db
@@ -105,60 +105,41 @@ def get_current_company(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Company:
-    """Societe courante, avec isolation par dossier (LAC-DEMO-06).
-
-    - ``X-Company-Id`` explicite : autorisé si superadmin, si l'utilisateur n'a
-      aucune affectation (installation historique mono-dossier), ou si le dossier
-      figure parmi ses affectations ; sinon 403 (IDOR refusé, fail-closed).
-    - Sans en-tête : premier dossier actif affecté à l'utilisateur (ou premier
-      dossier actif pour superadmin / historique sans affectation).
-    """
-    assigned = set(user.company_ids or set())
-    # LAC-IAM-01 (E) : en exposition publique, un compte ordinaire sans
-    # affectation n'obtient implicitement AUCUN dossier (repli historique levé).
-    if (
-        (settings.is_demo or settings.environment == "production")
-        and not user.is_superadmin
-        and not assigned
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accès refusé : aucun dossier affecté à cet utilisateur",
-        )
-    if x_company_id is not None:
-        if not user.is_superadmin and assigned and x_company_id not in assigned:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Accès refusé : dossier non affecté à cet utilisateur",
-            )
-        company = db.get(Company, x_company_id)
-    elif not user.is_superadmin and assigned:
-        company = db.execute(
-            select(Company)
-            .where(Company.is_active.is_(True), Company.id.in_(assigned))
-            .order_by(Company.id)
-        ).scalars().first()
-    else:
-        company = db.execute(
-            select(Company).where(Company.is_active.is_(True)).order_by(Company.id)
-        ).scalars().first()
+    """Dossier actif explicitement autorisé. Aucun repli hors affectation."""
+    assigned = accessible_company_ids(db, user.id)
+    if x_company_id is not None and x_company_id not in assigned:
+        raise HTTPException(status_code=403, detail="Dossier non autorisé")
+    if not assigned:
+        raise HTTPException(status_code=403, detail="Aucun dossier autorisé")
+    company_id = x_company_id if x_company_id is not None else min(assigned)
+    company = db.get(Company, company_id)
     if company is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Aucune societe disponible : executez l'amorcage (python -m app.db.seed)",
-        )
+        raise HTTPException(status_code=403, detail="Dossier non autorisé")
     return company
 
 
-def require_roles(*codes: str) -> Callable[[User], User]:
-    """Controle d'acces par role (RBAC)."""
-
-    def dependency(user: User = Depends(get_current_user)) -> User:
-        if has_roles(user, *codes):
+def require_roles(*codes: str):
+    """Rôles métier du dossier résolu par la même dépendance que le handler."""
+    def dependency(user: User = Depends(get_current_user),
+                   company: Company = Depends(get_current_company),
+                   db: Session = Depends(get_db)) -> User:
+        if can_access(db, user.id, company.id, *codes):
             return user
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Acces refuse : role requis parmi {sorted(codes)}",
-        )
-
+        raise HTTPException(status_code=403, detail="Role insuffisant dans ce dossier")
     return dependency
+
+
+def require_path_company_roles(*codes: str):
+    """Le dossier dans le chemin fait foi, jamais un en-tête concurrent."""
+    def dependency(company_id: int, user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)) -> User:
+        if can_access(db, user.id, company_id, *codes):
+            return user
+        raise HTTPException(status_code=403, detail="Role insuffisant dans ce dossier")
+    return dependency
+
+
+def require_platform_admin(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+    if is_platform_admin(db, user.id):
+        return user
+    raise HTTPException(status_code=403, detail="Administration plateforme requise")

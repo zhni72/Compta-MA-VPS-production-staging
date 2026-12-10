@@ -78,7 +78,7 @@ def test_derivation_des_comptes_structurelle(db, ctx):
     assert len(comptes) > 30
     non_amortissables = 0
     for numero, _ in comptes:
-        info = svc.comptes_immobilisation(db, numero)
+        info = svc.comptes_immobilisation(db, numero, company_id=ctx["company"].id)
         if not info["amortissable"]:
             non_amortissables += 1
             assert info["motif"], f"{numero} non amortissable sans motif"
@@ -126,7 +126,7 @@ def test_creation_fiche_et_numero_automatique(db, ctx):
     assert fiche.statut == "en_service"
     assert fiche.prorata_temporis is True
     assert [e.event_type for e in fiche.events] == ["acquisition"]
-    assert svc.comptes_immobilisation(db, fiche.account_number)["dotation"] == "61933"
+    assert svc.comptes_immobilisation(db, fiche.account_number, company_id=fiche.company_id)["dotation"] == "61933"
 
 
 def test_creation_immobilisation_avec_ecriture_acquisition(db, ctx):

@@ -82,6 +82,7 @@ def create_third_party(
     ensure_account(
         db,
         account_number,
+        company_id=company.id,
         label=f"{ACCOUNT_LABELS.get(kind, 'Tiers')} {code} - {name}",
     )
     party = ThirdParty(

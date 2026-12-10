@@ -14,6 +14,16 @@
   </div>
 </div>
 
+{% if societes %}
+<form method="post" action="/workspace/dossier" class="card">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="workspace-company-id">Dossier actif</label>
+  <select name="company_id" id="workspace-company-id" required>
+    {% for dossier in societes %}<option value="{{ dossier.id }}"{% if company and dossier.id == company.id %} selected{% endif %}>{{ dossier.name }}</option>{% endfor %}
+  </select>
+  <button class="btn" type="submit">Changer de dossier</button>
+</form>
+{% endif %}
 <div class="grid cols-3">
   <div class="kpi">
     <div class="label">Comptes au plan comptable</div>

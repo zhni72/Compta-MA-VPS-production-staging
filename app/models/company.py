@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Index,
     String,
     UniqueConstraint,
     func,
@@ -31,8 +32,10 @@ class Company(Base):
     """Dossier comptable d'une societe marocaine."""
 
     __tablename__ = "companies"
+    __table_args__ = (Index("uq_ws_company_org", "id", "organization_id", unique=True), Index("ix_ws_company_org", "organization_id"))
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", name="fk_ws_company_org"))
     name: Mapped[str] = mapped_column(String(180), index=True)
     legal_form: Mapped[str | None] = mapped_column(String(40))  # SARL, SAS, SA...
     ice: Mapped[str | None] = mapped_column(String(15))  # Identifiant Commun de l'Entreprise

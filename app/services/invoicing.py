@@ -86,6 +86,9 @@ def add_line(
             if invoice.invoice_type == "vente"
             else settings.default_purchase_account
         )
+    from app.services.accounts import find_account
+    if find_account(db, account_number, company_id=invoice.company_id) is None:
+        raise AccountingError("Compte non autorisé dans ce dossier")
     computed = compute_line(
         {
             "quantity": quantity,

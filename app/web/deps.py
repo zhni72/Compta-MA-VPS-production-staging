@@ -19,9 +19,10 @@ from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
-from app.core.access_policy import can_web_action, has_roles
+from app.core.access_policy import WEB_ACTION_ROLES
+from app.core.workspace_policy import accessible_company_ids, can_access, effective_roles, is_platform_admin
 from app.core.config import settings
 from app.core.security import decode_token, decode_token_unverified
 from app.db.session import get_db
@@ -272,39 +273,20 @@ def get_web_company(
     db: Session = Depends(get_db),
     user: User = Depends(get_enrollment_user),
 ) -> Company | None:
-    """Dossier courant, avec isolation par affectation (LAC-DEMO-06, fail-closed).
-
-    - Cookie de sélection présent : honoré si superadmin, si l'utilisateur n'a
-      aucune affectation (historique), ou si le dossier est affecté ; sinon le
-      cookie est ignoré (repli fail-closed, sans 403 pour préserver l'UX web).
-    - Sans cookie valide : premier dossier actif affecté (ou premier actif).
-    """
-    assigned = set(user.company_ids or set())
-    # LAC-IAM-01 (E) : en exposition publique, un compte ordinaire sans
-    # affectation n'obtient implicitement AUCUN dossier (repli historique levé).
-    if (
-        (settings.is_demo or settings.environment == "production")
-        and not user.is_superadmin
-        and not assigned
-    ):
+    """Dossier actif, vérifié contre les affectations à chaque requête."""
+    assigned = accessible_company_ids(db, user.id)
+    cookie = request.cookies.get(COMPANY_COOKIE)
+    if cookie and cookie.isascii() and cookie.isdigit() and len(cookie) <= 10:
+        wanted = int(cookie)
+        if wanted in assigned:
+            return db.get(Company, wanted)
+    if cookie:
         raise NotAuthorized()
-    company_id = request.cookies.get(COMPANY_COOKIE)
-    company: Company | None = None
-    if company_id and company_id.isdigit():
-        wanted = int(company_id)
-        if user.is_superadmin or not assigned or wanted in assigned:
-            candidate = db.get(Company, wanted)
-            if candidate is not None and candidate.is_active:
-                return candidate
-    if not user.is_superadmin and assigned:
-        return db.execute(
-            select(Company)
-            .where(Company.is_active.is_(True), Company.id.in_(assigned))
-            .order_by(Company.id)
-        ).scalars().first()
-    return db.execute(
-        select(Company).where(Company.is_active.is_(True)).order_by(Company.id)
-    ).scalars().first()
+    if assigned:
+        return db.get(Company, min(assigned))
+    if is_platform_admin(db, user.id):
+        return None
+    raise NotAuthorized()
 
 
 def docs_enabled() -> bool:
@@ -437,45 +419,47 @@ def is_safe_origin(request: Request) -> bool:
 
 
 def require_role(user: User, *codes: str) -> None:
-    if has_roles(user, *codes):
-        return
-    raise NotAuthorized()
+    """Legacy appel sans dossier: réservé à l'administration plateforme."""
+    db = object_session(user)
+    if db is None or codes != ('ADMIN',) or not is_platform_admin(db, user.id):
+        raise NotAuthorized()
 
 
-# Roles autorises a ecrire via l'interface web : toute route d'ecriture exige
-# au moins l'un d'eux (LAC-DEMO-04, isolation et securite). Le role de lecture
-# seule (LECTEUR) est ainsi refuse sur les operations d'ecriture, y compris
-# via les routes directes ; les routes sensibles conservent leurs gardes plus
-# strictes (ADMIN / EXPERT_COMPTABLE). Controle serveur, fail-closed.
 WEB_WRITE_ROLES = ("ADMIN", "EXPERT_COMPTABLE", "COMPTABLE", "CAISSIER", "COMMERCIAL")
 
 
-def ensure_can_write(user: User) -> None:
-    """Refuse l'ecriture aux roles de lecture seule (serveur, fail-closed)."""
-    require_role(user, *WEB_WRITE_ROLES)
+def ensure_can_write(user: User, company: Company | None) -> None:
+    db = object_session(user)
+    if db is None or company is None or not can_access(db, user.id, company.id, *WEB_WRITE_ROLES):
+        raise NotAuthorized()
 
 
-def exiger_ecriture(user: User = Depends(get_web_user)) -> None:
-    """Garde d'ecriture (dependance FastAPI) : refuse les lecteurs seuls.
-
-    A declarer dans la signature de chaque route d'ecriture de l'interface
-    (`_: None = Depends(exiger_ecriture)`, en fin de signature) : les
-    dependances FastAPI sont resolues avant la validation du corps, donc le
-    refus 403 precede tout traitement — et le resultat de `get_web_user` est
-    mis en cache par requete, sans acces base double.
-    """
-    ensure_can_write(user)
+def exiger_ecriture(user: User = Depends(get_web_user), company: Company | None = Depends(get_web_company)) -> None:
+    ensure_can_write(user, company)
 
 
 def exiger_action(action: str):
-    """Autorisation avant traitement du corps ou récupération des données."""
-    def dependency(user: User = Depends(get_web_user)) -> None:
-        if not can_web_action(user, action):
+    if action == 'admin':
+        def platform_dependency(user: User = Depends(get_web_user), db: Session = Depends(get_db)) -> None:
+            if not is_platform_admin(db, user.id):
+                raise NotAuthorized()
+        return platform_dependency
+    def dependency(user: User = Depends(get_web_user), company: Company | None = Depends(get_web_company), db: Session = Depends(get_db)) -> None:
+        if company is None or not can_access(db, user.id, company.id, *WEB_ACTION_ROLES.get(action, ())):
             raise NotAuthorized()
     return dependency
 
 
-templates.env.globals["can_web_action"] = can_web_action
+def _template_action(user, action, company):
+    db = object_session(user) if user is not None else None
+    if db is None:
+        return False
+    if action == 'admin':
+        return is_platform_admin(db, user.id)
+    return company is not None and can_access(db, user.id, company.id, *WEB_ACTION_ROLES.get(action, ()))
+
+
+templates.env.globals['can_web_action'] = lambda user, action: False
 
 
 def render(
@@ -491,6 +475,8 @@ def render(
     """Rend un gabarit avec le contexte commun (utilisateur, dossier, messages)."""
     message = context.pop("msg", None) or request.query_params.get("msg")
     level = context.pop("level", None) or request.query_params.get("level", "success")
+    from app.services.workspace_admin import managed_organizations
+    workspace_admin = bool(user is not None and object_session(user) is not None and (is_platform_admin(object_session(user), user.id) or managed_organizations(object_session(user), user.id)))
     return templates.TemplateResponse(
         request,
         template,
@@ -503,6 +489,10 @@ def render(
             "mfa_required_all": settings.mfa_required_all,
             "devise": settings.currency,
             "user": user,
+            "workspace_admin": workspace_admin,
+            "workspace_platform_admin": bool(user is not None and object_session(user) is not None and is_platform_admin(object_session(user), user.id)),
+            "workspace_role_codes": effective_roles(object_session(user), user.id, company.id) if user is not None and company is not None and object_session(user) is not None else (),
+            "can_web_action": lambda u, action: _template_action(u, action, company),
             "company": company,
             "title": title,
             "active": active,

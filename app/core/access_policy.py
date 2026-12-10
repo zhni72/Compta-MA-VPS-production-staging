@@ -17,10 +17,18 @@ WEB_ACTION_ROLES = {
 }
 
 
-def has_roles(user, *codes: str) -> bool:
-    return bool(user is not None and (user.is_superadmin or user.role_codes.intersection(codes)))
+def has_roles(user, *codes: str, company_id=None) -> bool:
+    from sqlalchemy.orm import object_session
+    from app.core.workspace_policy import can_access
+    db = object_session(user) if user is not None else None
+    return bool(db is not None and company_id is not None and can_access(db, user.id, company_id, *codes))
 
 
-def can_web_action(user, action: str) -> bool:
+def can_web_action(user, action: str, *, company_id=None) -> bool:
+    from sqlalchemy.orm import object_session
+    from app.core.workspace_policy import is_platform_admin
+    if action == 'admin':
+        db = object_session(user) if user is not None else None
+        return bool(db is not None and is_platform_admin(db, user.id))
     roles = WEB_ACTION_ROLES.get(action)
-    return bool(roles and has_roles(user, *roles))
+    return bool(roles and has_roles(user, *roles, company_id=company_id))

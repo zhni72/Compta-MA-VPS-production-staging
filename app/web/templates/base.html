@@ -36,12 +36,12 @@
   <div class="spacer"></div>
   <div class="user">
     {% if user %}
-      {% set codes_roles = user.role_codes | list %}
+      {% set codes_roles = workspace_role_codes | list %}
       {% if personal_menu_available is not defined or personal_menu_available %}
       <details class="personal-menu" id="personal-menu">
         <summary aria-label="Menu personnel de {{ user.full_name }}">
           <span class="personal-menu-name">{{ user.full_name }}</span>
-          {% if codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
+          {% if workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% elif codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
           <span aria-hidden="true">▾</span>
         </summary>
         <nav class="personal-menu-panel" aria-label="Espace personnel">
@@ -57,6 +57,7 @@
       </details>
       {% else %}
       <span>{{ user.full_name }}</span>
+      {% if workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% endif %}
       <form method="post" action="/deconnexion" class="logout-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="logout-btn">Déconnexion</button>
@@ -158,6 +159,7 @@
       <a href="/parametres/societe" class="{{ 'active' if active == 'societe' }}"><span class="ico">⚙</span>Société</a>
       <a href="/parametres/journaux" class="{{ 'active' if active == 'journaux' }}"><span class="ico">📓</span>Journaux</a>
       {% if can_web_action(user, "admin") %}<a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}"><span class="ico">🔑</span>Utilisateurs &amp; rôles</a>{% endif %}
+      {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}">Organisations &amp; habilitations</a>{% endif %}
       <a href="/parametres/referentiels" class="{{ 'active' if active == 'referentiels' }}"><span class="ico">📐</span>Référentiels fiscaux</a>
       {% if docs_enabled %}<a href="/docs" target="_blank"><span class="ico">🔗</span>API technique (avancé)</a>{% endif %}
     </div>

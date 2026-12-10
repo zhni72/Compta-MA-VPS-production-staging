@@ -56,6 +56,9 @@ def test_recovery_admin_requires_new_enrollment(db,sample,monkeypatch):
     from app.services.mfa_recovery import pending_authorization, enrollment_secret
     client,a,b,users,password=sample
     admin,reader=users['ADMIN'],users['LECTEUR']
+    from app.models.workspace import PlatformAdminAssignment
+    db.add(PlatformAdminAssignment(user_id=admin.id))
+    db.commit()
     monkeypatch.setattr(settings,'mfa_required_all',True)
     secrets={u.id:totp.generate_secret() for u in (admin,reader)}
     for u in (admin,reader):

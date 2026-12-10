@@ -9,7 +9,8 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_session_user, get_current_user, require_roles
+from app.core.workspace_policy import is_platform_admin, grant_company_roles, accessible_company_ids, any_effective_roles
+from app.api.deps import get_current_session_user, get_current_user, require_platform_admin
 from app.core.rate_limit import (
     LOGIN_ACCOUNT_LIMIT,
     LOGIN_IP_LIMIT,
@@ -110,9 +111,16 @@ def login(
     return Token(access_token=jeton)
 
 
+def _read_user(db, user):
+    data = UserRead.model_validate(user).model_dump()
+    data["role_codes"] = any_effective_roles(db, user.id)
+    data["is_platform_admin"] = is_platform_admin(db, user.id)
+    return UserRead(**data)
+
+
 @router.get("/me", response_model=UserRead, summary="Profil de l'utilisateur connecte")
-def read_me(user: User = Depends(get_current_user)) -> User:
-    return user
+def read_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> UserRead:
+    return _read_user(db, user)
 
 
 @router.get(
@@ -121,9 +129,9 @@ def read_me(user: User = Depends(get_current_user)) -> User:
     summary="Lister les utilisateurs (administrateur)",
 )
 def list_users(
-    db: Session = Depends(get_db), _: User = Depends(require_roles("ADMIN"))
+    db: Session = Depends(get_db), _: User = Depends(require_platform_admin)
 ) -> list[User]:
-    return list(db.execute(select(User).order_by(User.id)).scalars())
+    return [_read_user(db,u) for u in db.execute(select(User).order_by(User.id)).scalars()]
 
 
 def _exiger_session_mfa_fraiche(session_ligne, user: User) -> None:
@@ -156,7 +164,7 @@ def _exiger_session_mfa_fraiche(session_ligne, user: User) -> None:
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
     summary="Creer un utilisateur (administrateur)",
-    dependencies=[Depends(require_roles("ADMIN"))],
+    dependencies=[Depends(require_platform_admin)],
 )
 def create_user(
     payload: UserCreate,
@@ -164,7 +172,7 @@ def create_user(
     session_data: tuple = Depends(get_current_session_user),
 ) -> User:
     auteur, ligne_session = session_data
-    if not (auteur.is_superadmin or "ADMIN" in auteur.role_codes):
+    if not is_platform_admin(db, auteur.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Acces refuse : role requis parmi ['ADMIN']",
@@ -205,9 +213,17 @@ def create_user(
             )
         user.roles.append(role)
     db.add(user)
+    db.flush()
+    if not set(payload.company_ids) <= accessible_company_ids(db, auteur.id) and not auteur.is_superadmin:
+        raise HTTPException(status_code=403, detail="Dossier non autorisé")
+    try:
+        for company_id in set(payload.company_ids):
+            grant_company_roles(db, user.id, company_id, payload.roles)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     db.commit()
     db.refresh(user)
-    return user
+    return _read_user(db,user)
 
 
 def _utilisateur_attente_mfa(mfa_token: str, db: Session) -> User:
@@ -275,7 +291,7 @@ def mfa_verify(
     "/users/{user_id}/mfa/reset",
     response_model=MfaResetResult,
     summary="Réinitialiser la MFA d'un utilisateur (administrateur, audité)",
-    dependencies=[Depends(require_roles("ADMIN"))],
+    dependencies=[Depends(require_platform_admin)],
 )
 def mfa_reset(
     user_id: int,
@@ -304,7 +320,7 @@ def mfa_reset(
     )
 
     auteur, ligne_session = session_data
-    if not (auteur.is_superadmin or "ADMIN" in auteur.role_codes):
+    if not is_platform_admin(db, auteur.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Acces refuse : role requis parmi ['ADMIN']",

@@ -99,7 +99,7 @@ def comptes_route(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict:
-    return comptes_immobilisation(db, account_number)
+    return comptes_immobilisation(db, account_number, company_id=company.id)
 
 
 @router.post(
@@ -166,7 +166,7 @@ def get_asset_route(
     return {
         "asset": AssetRead.model_validate(asset).model_dump(),
         "plan": plan_amortissement(asset),
-        "comptes": comptes_immobilisation(db, asset.account_number),
+        "comptes": comptes_immobilisation(db, asset.account_number, company_id=asset.company_id),
         "amortissements_cumules": cumul,
         "vnc": valeur_nette_comptable(asset),
     }

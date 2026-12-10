@@ -109,9 +109,14 @@ def _verifier_dossiers(db: Session, ids: list[int]) -> None:
     autorises = settings.public_company_allowlist
     if not ids or (autorises is not None and not set(ids).issubset(autorises)):
         raise AccountFlowError("Dossiers non autorises pour le parcours public.")
+    from app.models.workspace import Organization
     for cid in ids:
-        if db.get(Company, cid) is None:
-            raise AccountFlowError("Dossier inconnu.")
+        company = db.get(Company, cid)
+        if company is None or not company.is_active:
+            raise AccountFlowError("Dossier inconnu ou inactif.")
+        org = db.get(Organization, company.organization_id)
+        if org is None or not org.is_active:
+            raise AccountFlowError("Organisation inactive ou inconnue.")
 
 
 def _verrouiller_demande(db: Session, demande: AccountRequest) -> AccountRequest:
@@ -374,6 +379,9 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
         company = db.get(Company, int(cid))
         if company is not None and company not in user.companies:
             user.companies.append(company)
+    from app.core.workspace_policy import grant_company_roles
+    for cid in company_ids:
+        grant_company_roles(db, user.id, cid, roles)
     validite = duree_validite(demande.kind)
     if validite is not None:
         user.expires_at = _now() + validite

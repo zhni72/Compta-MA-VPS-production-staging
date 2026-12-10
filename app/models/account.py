@@ -37,6 +37,7 @@ class Account(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     number: Mapped[str] = mapped_column(String(12), unique=True, index=True)
+    is_standard: Mapped[bool] = mapped_column(Boolean)
     label: Mapped[str] = mapped_column(String(180))
     account_class: Mapped[int] = mapped_column(Integer, index=True)
     # Compte collectif (3421, 4411...) : ne recoit pas d'ecriture directe,

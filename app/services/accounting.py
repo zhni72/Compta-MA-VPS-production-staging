@@ -119,6 +119,8 @@ def create_entry(
     Chaque ligne : {"account_number", "debit", "credit", "label",
                     "third_party_id", "vat_rate"}.
     """
+    if fiscal_year.company_id != company_id or journal.company_id != company_id:
+        raise AccountingError("Journal ou exercice hors dossier")
     ensure_period_open(fiscal_year)
     # P1.6 — refus dur si la periode (mois ou exercice) est verrouillee, avec trace
     # de la tentative dans le journal d'audit (import differe : anti-cycle).
@@ -160,13 +162,17 @@ def create_entry(
                 f"Ligne {position + 1} : une ligne ne peut etre a la fois au debit et au credit"
             )
         account_number = str(raw["account_number"]).strip()
-        account = db.execute(
-            select(Account).where(Account.number == account_number)
-        ).scalar_one_or_none()
+        from app.services.accounts import find_account
+        account = find_account(db, account_number, company_id=company_id)
         if account is None:
             raise NotFoundError(
                 f"Compte {account_number} inexistant dans le plan comptable"
             )
+        from app.models import ThirdParty
+        if raw.get("third_party_id") is not None:
+            party = db.get(ThirdParty, raw["third_party_id"])
+            if party is None or party.company_id != company_id:
+                raise AccountingError("Tiers hors dossier")
         entry.lines.append(
             EntryLine(
                 account_number=account_number,

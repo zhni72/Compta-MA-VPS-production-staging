@@ -6,7 +6,7 @@
   <div class="body">
     <p><strong>Nom :</strong> {{ user.full_name }}</p>
     <p><strong>Adresse e-mail :</strong> {{ user.email }}</p>
-    <p><strong>Profil :</strong> {% if user.is_superadmin %}Superadministrateur{% else %}{% for role in user.role_codes | sort %}{{ ROLE_LABELS_WEB.get(role, role) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p>
+    <p><strong>Profil :</strong> {% if user.is_superadmin %}Superadministrateur{% else %}{% for role in workspace_role_codes | sort %}{{ ROLE_LABELS_WEB.get(role, role) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p>
   </div>
   <div class="body">
     <h2>Sécurité du compte</h2>

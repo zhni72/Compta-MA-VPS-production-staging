@@ -891,6 +891,13 @@ def seed_demo_users(
             db, email, password, full_name=full_name, roles=roles,
             company=company, is_superadmin=False,
         )
+        # Les deux comptes ADMIN prédéfinis de formation conservent leur
+        # administration plateforme, sans déduire ce droit du rôle dossier.
+        if "ADMIN" in roles:
+            from app.models.workspace import PlatformAdminAssignment
+            if db.get(PlatformAdminAssignment, user.id) is None:
+                db.add(PlatformAdminAssignment(user_id=user.id))
+                db.flush()
         users.append(user)
     db.flush()
     return users
@@ -1092,6 +1099,8 @@ def seed_demo(
         for utilisateur in users:
             if paie_company not in utilisateur.companies:
                 utilisateur.companies.append(paie_company)
+            from app.core.workspace_policy import grant_company_roles
+            grant_company_roles(db, utilisateur.id, paie_company.id, utilisateur.role_codes)
     db.flush()
     log_action(
         db, action="DEMO_SEED_COMPLETED", entity="Company", entity_id=company.id,

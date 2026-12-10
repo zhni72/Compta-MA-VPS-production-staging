@@ -270,7 +270,7 @@ def creer_tiers(db, societe, lignes_source) -> tuple[dict, list[str]]:  # noqa: 
 
 
 
-def preparer_comptes(db, lignes_source) -> list[str]:  # noqa: ANN001
+def preparer_comptes(db, lignes_source, company_id) -> list[str]:  # noqa: ANN001
     """Verifie que les comptes utilises existent (contrainte FK du plan comptable).
 
     `invoice_lines.account_number` et `entry_lines.account_number` referencent
@@ -291,8 +291,8 @@ def preparer_comptes(db, lignes_source) -> list[str]:  # noqa: ANN001
         comptes.setdefault(compte, LIBELLES_ATTENDUS.get(compte, f"Compte {compte}"))
     crees: list[str] = []
     for numero, libelle in sorted(comptes.items()):
-        if find_account(db, numero) is None:
-            ensure_account(db, numero, libelle)
+        if find_account(db, numero, company_id=company_id) is None:
+            ensure_account(db, numero, libelle, company_id=company_id)
             crees.append(numero)
     db.flush()
     return crees
@@ -524,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         # Les referentiels (societe, tiers, comptes, exercices) sont valides AVANT
         # la boucle d'import : chaque ligne est ensuite commitee ou annulee
         # independamment, sans detruire ces referentiels.
-        comptes_crees = preparer_comptes(db, lignes_source)
+        comptes_crees = preparer_comptes(db, lignes_source, societe.id)
         if comptes_crees:
             print(f"  * comptes crees (absents du plan) : {', '.join(comptes_crees)}")
         for annee in sorted({ligne["date_facture"].year for ligne in lignes_source}):
