@@ -8,6 +8,8 @@ defaut de developpement restent valides.
 
 from __future__ import annotations
 
+import secrets
+
 import pytest
 from pydantic import ValidationError
 
@@ -24,7 +26,7 @@ PG_MIGRATION_URL = (
 )
 SQLITE_DATABASE_URL = "sqlite:///./compta_ma.db"
 # Secret de test suffisamment long (>= 32) et different du placeholder.
-VALID_SECRET_KEY = "cle-de-test-suffisamment-longue-0123456789"
+VALID_SECRET_KEY = secrets.token_urlsafe(32)
 
 
 def test_a_development_defaults_remain_valid():
@@ -196,6 +198,8 @@ def test_k_demo_exposee_exige_cle_mfa(monkeypatch):
     """K (LAC-IAM-01). DEMO exposée : clé MFA requise, base https requise."""
     monkeypatch.setenv("LACOMPTA_ENV", "demo")
     monkeypatch.setenv("DEMO_INSTANCE_ID", "lacompta-demo")
+    monkeypatch.setenv("PUBLIC_SIGNUP_COMPANY_IDS", "1")
+    monkeypatch.setenv("ADMIN_NOTIFICATION_EMAIL", "admin@example.test")
     with pytest.raises(ValidationError) as excinfo:
         Settings(database_url=SQLITE_DATABASE_URL)
     assert "MFA_ENCRYPTION_KEY" in str(excinfo.value)
