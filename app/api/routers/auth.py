@@ -34,9 +34,8 @@ from app.services.sessions import (
     create_session,
     mfa_enrolled,
 )
-from app.models import RecoveryCode, Role, User, UserTotp
+from app.models import Role, User, UserTotp
 from app.schemas import (
-    MfaRecover,
     MfaResetRequest,
     MfaResetResult,
     MfaVerify,
@@ -270,49 +269,6 @@ def mfa_verify(
     return Token(access_token=jeton)
 
 
-@router.post(
-    "/mfa/recover", response_model=Token,
-    summary="Se connecter avec un code de secours (usage unique)",
-)
-def mfa_recover(
-    payload: MfaRecover, request: Request, db: Session = Depends(get_db)
-) -> Token:
-    """Échange un jeton d'attente + code de secours contre une session pleine."""
-    import hmac as _hmac
-    from datetime import datetime, timezone
-
-    from app.services import totp as totp_service
-
-    user = _utilisateur_attente_mfa(payload.mfa_token, db)
-    ip = get_client_ip(request)
-    cle = totp_account_key(user.id)
-    bloque, delai = is_blocked(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
-    if bloque:
-        raise _trop_de_tentatives(delai)
-    empreinte = totp_service.hash_recovery_code(payload.recovery_code)
-    ligne = None
-    for candidat in db.execute(
-        select(RecoveryCode).where(
-            RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None)
-        )
-    ).scalars():
-        if _hmac.compare_digest(candidat.code_hash, empreinte):
-            ligne = candidat
-            break
-    if ligne is None:
-        check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
-        logger.warning("auth.mfa.recuperation échec user_id=%s ip=%s", user.id, ip)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Code de secours invalide."
-        )
-    reset_key(db, cle)
-    ligne.used_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    jeton = create_session(
-        db, user, ip=ip, user_agent=request.headers.get("user-agent", ""),
-        mfa_passed=True,
-    )
-    logger.info("auth.mfa.recuperation succès user_id=%s ip=%s", user.id, ip)
-    return Token(access_token=jeton)
 
 
 @router.post(
@@ -362,7 +318,7 @@ def mfa_reset(
     if auteur.id == user_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Réinitialisez votre propre second facteur depuis la page Sécurité.",
+            detail="Contactez l’assistance pour réinitialiser votre propre second facteur.",
         )
     try:
         motif = valider_motif(payload.motif if payload is not None else "")

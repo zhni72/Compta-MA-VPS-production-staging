@@ -13,9 +13,10 @@
     .personal-menu > summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
     .personal-menu[open] > summary { border-color: #92b2c6; }
     .personal-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1100; width: min(280px, calc(100vw - 24px)); padding: 6px; background: #fff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 42, 61, .18); }
-    .personal-menu-panel a, .personal-menu-panel button { display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 4px; background: transparent; color: #142d4e; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
-    .personal-menu-panel a:hover, .personal-menu-panel button:hover { background: #edf3f7; }
-    .personal-menu-panel a:focus-visible, .personal-menu-panel button:focus-visible { outline: 2px solid #087f78; outline-offset: -2px; }
+    #personal-menu > .personal-menu-panel a, #personal-menu > .personal-menu-panel button { display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 4px; background: transparent !important; color: #142d4e !important; -webkit-text-fill-color: currentColor !important; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+    #personal-menu > .personal-menu-panel a:hover, #personal-menu > .personal-menu-panel button:hover,
+    #personal-menu > .personal-menu-panel a:focus-visible, #personal-menu > .personal-menu-panel button:focus-visible { background: #edf3f7 !important; color: #142d4e !important; }
+    #personal-menu > .personal-menu-panel a:focus-visible, #personal-menu > .personal-menu-panel button:focus-visible { outline: 2px solid #087f78 !important; outline-offset: -2px; }
     .personal-menu-panel form { margin: 4px 0 0; padding-top: 4px; border-top: 1px solid #e2e8f0; }
     .personal-menu-panel .personal-divider { border-top: 1px solid #e2e8f0; margin: 4px 0; }
     @media (max-width: 640px) { .personal-menu > summary { max-width: 45vw; } .personal-menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .personal-menu > summary .badge { display: none; } .personal-menu-panel { position: fixed; top: auto; right: 12px; } }
@@ -46,10 +47,8 @@
         <nav class="personal-menu-panel" aria-label="Espace personnel">
           <a href="/mon-compte">Mon profil</a>
           <a href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a>
-          <div class="personal-divider"></div>
-          <a href="/mfa/enroler">Double authentification</a>
-          <a href="/mfa/codes">Codes de secours</a>
           <a href="/sessions">Mes sessions</a>
+          <a href="/assistance">Assistance</a>
           <form method="post" action="/deconnexion">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="logout-btn" title="Fermer la session">Déconnexion</button>

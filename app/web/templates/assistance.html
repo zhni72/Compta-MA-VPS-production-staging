@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Assistance — {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<main class="login-page">
+  <section class="login-card" aria-labelledby="assistance-titre">
+    <header><h1 id="assistance-titre">Assistance</h1><p>{{ app_name }}</p></header>
+    <div class="body">
+      <h2>Mot de passe oublié</h2>
+      <p><a href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a></p>
+      <h2>Téléphone perdu ou remplacé</h2>
+      <p>Contactez l’assistance pour retrouver l’accès à votre compte après vérification de votre identité.</p>
+      {% if support_email %}<p><a class="btn btn-primary" href="{{ support_mailto }}">Contacter l’assistance</a></p><p>{{ support_email }}</p>
+      {% else %}<p>Utilisez les coordonnées de votre interlocuteur LACOMPTA habituel.</p>{% endif %}
+      <p class="field-help">Ne communiquez jamais votre mot de passe ni le code à six chiffres de votre application.</p>
+      <p><a href="/">Retour à LACOMPTA</a></p>
+    </div>
+  </section>
+</main>
+</body>
+</html>

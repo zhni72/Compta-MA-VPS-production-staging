@@ -152,6 +152,7 @@ class Settings(BaseSettings):
     # notification administrative mise en file (comportement historique
     # préservé) et ouverture publique retenue.
     admin_notification_email: str | None = None
+    support_email: str | None = None  # Adresse publique dédiée, distincte des notifications internes.
     # Parcours public FORMATION (comptes partageant un dossier fictif) : FERMÉ
     # par défaut (IAM-R07) tant que l'isolation des comptes de formation n'est
     # pas démontrée. Réouverture explicite par configuration uniquement.

@@ -327,3 +327,18 @@ def verify_actor_totp(db: Session, actor: User, code: str | None) -> bool:
         return False
     ligne.last_counter = consomme
     return True
+
+
+def retire_legacy_recovery_codes(db: Session) -> int:
+    """Purge des anciennes empreintes après qualification du nouveau parcours.
+
+    Le déploiement vérifie l'instance DEMO et le périmètre des administrateurs.
+    L'appelant contrôle la transaction ; aucune session ni facteur TOTP changé.
+    """
+    from app.core.audit import log_action
+
+    count = int(db.query(RecoveryCode).delete(synchronize_session=False) or 0)
+    if count:
+        log_action(db, action="MFA_LEGACY_CODES_RETIRED", entity="RecoveryCode",
+                   payload={"codes_revoques": count, "source": "deployment"})
+    return count

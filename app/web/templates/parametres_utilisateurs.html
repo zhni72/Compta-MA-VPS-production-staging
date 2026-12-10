@@ -62,7 +62,7 @@
                (mot de passe + code TOTP si le compte admin est enrôlé) et motif
                obligatoire ; un code d'autorisation à usage unique est affiché ensuite. #}
             {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline-block; white-space:normal; margin-top:4px"
-                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Son secret TOTP et ses codes de secours seront supprimés et ses sessions fermées. Un code d\'autorisation à usage unique sera affiché.');">
+                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Son ancien second facteur sera révoqué et ses sessions fermées. Un code d\'autorisation à usage unique sera affiché.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px" autocomplete="current-password">
               <input type="text" name="reauth_code" placeholder="Code TOTP (si actif)" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width:130px">

@@ -8,6 +8,15 @@
     <p><strong>Adresse e-mail :</strong> {{ user.email }}</p>
     <p><strong>Profil :</strong> {% if user.is_superadmin %}Superadministrateur{% else %}{% for role in user.role_codes | sort %}{{ ROLE_LABELS_WEB.get(role, role) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p>
   </div>
-  <div class="form-actions"><a class="btn" href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a><a class="btn" href="/mfa/enroler">Double authentification</a><a class="btn" href="/sessions">Mes sessions</a></div>
+  <div class="body">
+    <h2>Sécurité du compte</h2>
+    <p>Double authentification : {% if mfa_active %}<span class="badge badge-green">Activée</span>{% else %}<span class="badge">Non activée</span>{% endif %}</p>
+    <p>Adresse e-mail : {% if user.email_verified_at %}<span class="badge badge-green">Vérifiée</span>{% else %}Non vérifiée{% endif %}</p>
+  </div>
+  <div class="form-actions">
+    <a class="btn" href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a>
+    <a class="btn" href="/sessions">Mes sessions</a>
+    <a class="btn" href="/assistance">Assistance</a>
+  </div>
 </div>
 {% endblock %}

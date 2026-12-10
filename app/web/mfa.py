@@ -4,10 +4,7 @@ Parcours :
   - `/mfa/enroler` : QR + secret + confirmation du premier code (privilégiés
     redirigés ici tant que non enrôlés ; autres rôles : enrôlement volontaire) ;
   - `/mfa/verifier` : second facteur après mot de passe (cookie d'attente 5 min) ;
-  - `/mfa/recuperation` : code de secours à usage unique (même attente) ;
   - `/mfa/desactiver` : retrait du facteur (ré-authentification exigée) ;
-  - `/mfa/codes/renouveler` : renouvellement des codes de secours
-    (ré-authentification + TOTP exigés, anciens codes invalidés) ;
   - `/sessions` : consultation et révocation des sessions actives.
 """
 
@@ -111,16 +108,10 @@ def page_enrolement(
 ) -> HTMLResponse:
     enrolement = db.get(UserTotp, user.id)
     if enrolement is not None and enrolement.enabled:
-        codes_restants = db.execute(
-            select(RecoveryCode).where(
-                RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None)
-            )
-        ).scalars().all()
         return render(
             request, "mfa_statut.html", user=user, company=company,
             title="Double authentification", active="",
-            confirme_le=enrolement.confirmed_at, codes_restants=len(codes_restants),
-            show_recovery=False,
+            confirme_le=enrolement.confirmed_at,
         )
     # LAC-IAM-02 §S04 : après une réinitialisation administrative, aucun QR code
     # n'est délivré avant la saisie du code d'autorisation (usage unique).
@@ -238,9 +229,8 @@ def confirmer_enrolement(
       remplacée par une session `mfa_passed=True`. Auparavant elle survivait à
       l'enrôlement : `/` la refusait (`MfaRequired`, sous-classe de
       `SessionRefused`) pendant que `/connexion` la croyait valide → boucle 303.
-    - **S02** : plus aucun code de secours n'est généré ni affiché
-      automatiquement. Ils restent optionnels et se créent à la demande depuis
-      la page Sécurité (mot de passe + TOTP exigés).
+    - **S02** : aucun code de secours permanent n'est généré ni accepté.
+      Le ré-enrôlement après perte du facteur reste administré.
     """
     enrolement = db.get(UserTotp, user.id)
     if enrolement is None:
@@ -281,7 +271,7 @@ def confirmer_enrolement(
     enrolement.enabled = True
     enrolement.confirmed_at = _utcnow()
     enrolement.last_counter = consomme
-    # S02 : aucun code de secours n'est créé ici (opt-in depuis la page Sécurité).
+    # Aucun code de secours permanent : récupération administrée uniquement.
     # Les codes existants sont conservés : ils ne sont remplacés que par un
     # renouvellement explicite (mot de passe + TOTP) ou une révocation.
     log_action(db, action="MFA_ENROLLED", entity="User", entity_id=user.id,
@@ -303,93 +293,6 @@ def confirmer_enrolement(
     clear_mfa_pending_cookie(reponse)
     login_user(reponse, jeton)
     return reponse
-
-
-# ---------------------------------------------------------------------------
-# Renouvellement des codes de secours (ADMIN-1 et tout compte enrôlé)
-# ---------------------------------------------------------------------------
-@router.get("/mfa/codes", response_class=HTMLResponse)
-def page_codes_secours(
-    request: Request,
-    user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
-    db: Session = Depends(get_db),
-) -> HTMLResponse:
-    """État des codes de secours (jamais leur contenu) + renouvellement."""
-    enrolement = db.get(UserTotp, user.id)
-    if enrolement is None or not enrolement.enabled:
-        return _rediriger("/mfa/enroler", "Activez d'abord la double authentification.",
-                          "error")
-    restants = db.execute(
-        select(RecoveryCode).where(
-            RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None)
-        )
-    ).scalars().all()
-    return _sans_cache(render(
-        request, "mfa_statut.html", user=user, company=company,
-        title="Double authentification", active="",
-        confirme_le=enrolement.confirmed_at, codes_restants=len(restants),
-        show_recovery=True,
-    ))
-
-
-@router.post("/mfa/codes/renouveler")
-def renouveler_codes_secours(
-    request: Request,
-    password: str = Form(...),
-    code: str = Form(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_web_user),
-) -> HTMLResponse:
-    """Renouvelle les codes de secours d'un compte déjà enrôlé.
-
-    Trois conditions cumulatives (aucun contournement par SQL) : session web
-    valide avec second facteur passé, mot de passe courant re-fourni, et code
-    TOTP valide non rejoué. Les anciens codes sont invalidés puis les nouveaux
-    sont affichés une seule fois et jamais restitués ensuite.
-    """
-    enrolement = db.get(UserTotp, user.id)
-    if enrolement is None or not enrolement.enabled:
-        return _rediriger("/mfa/enroler", "Activez d'abord la double authentification.",
-                          "error")
-    ip = get_client_ip(request)
-    cle = totp_account_key(user.id)
-    autorise, delai = check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
-    if not autorise:
-        logger.warning("mfa.codes.renouveler rate-limit user_id=%s ip=%s", user.id, ip)
-        reponse = _rediriger("/mfa/codes", "Trop d'essais : réessayez plus tard.", "error")
-        reponse.headers["Retry-After"] = str(delai)
-        return reponse
-    if not verify_password(password, user.password_hash):
-        logger.warning("mfa.codes.renouveler ré-auth refusée user_id=%s ip=%s", user.id, ip)
-        return _rediriger("/mfa/codes", "Mot de passe incorrect.", "error")
-    try:
-        secret = totp_service.decrypt_secret(enrolement.secret_encrypted)
-    except ValueError:
-        logger.error("mfa.codes.renouveler secret illisible user_id=%s", user.id)
-        return _rediriger("/mfa/codes", "Secret illisible : contactez l'administrateur.",
-                          "error")
-    consomme = totp_service.verify_code(secret, code, last_counter=enrolement.last_counter)
-    if consomme is None:
-        logger.warning("mfa.codes.renouveler code invalide user_id=%s ip=%s", user.id, ip)
-        return _rediriger("/mfa/codes", "Code de vérification invalide.", "error")
-    reset_key(db, cle)
-    enrolement.last_counter = consomme
-    # Rotation atomique : anciennes empreintes supprimées, nouvelles créées dans
-    # la même transaction (aucune fenêtre où un ancien code reste valide).
-    invalides = db.query(RecoveryCode).filter(RecoveryCode.user_id == user.id).delete()
-    nouveaux = totp_service.generate_recovery_codes()
-    for c in nouveaux:
-        db.add(RecoveryCode(user_id=user.id, code_hash=totp_service.hash_recovery_code(c)))
-    # Journal d'audit : événement seul, jamais de code ni d'empreinte.
-    log_action(db, action="MFA_RECOVERY_CODES_ROTATED", entity="User", entity_id=user.id,
-               user_id=user.id, payload={"codes_invalides": invalides}, ip_address=ip)
-    db.commit()
-    logger.info("mfa.codes.renouveler succès user_id=%s ip=%s", user.id, ip)
-    return _sans_cache(render(
-        request, "mfa_codes.html", user=user, company=None,
-        title="Codes de secours", mfa_recovery_codes=nouveaux,
-    ))
 
 
 # ---------------------------------------------------------------------------
@@ -473,66 +376,8 @@ def verifier(
     return reponse
 
 
-@router.get("/mfa/recuperation", response_class=HTMLResponse)
-def page_recuperation(request: Request, next: str = "/", db: Session = Depends(get_db)):
-    user = _utilisateur_attente(request, db)
-    if user is None:
-        return _rediriger("/connexion", "Session d'authentification expirée.", "error")
-    return render(request, "mfa_recuperation.html", title="Code de secours", next_url=next)
 
 
-@router.post("/mfa/recuperation")
-def recuperation(
-    request: Request,
-    code: str = Form(...),
-    next: str = Form("/"),
-    db: Session = Depends(get_db),
-) -> HTMLResponse:
-    import hmac as _hmac
-
-    user = _utilisateur_attente(request, db)
-    if user is None:
-        return _rediriger("/connexion", "Session d'authentification expirée.", "error")
-    ip = get_client_ip(request)
-    cle = totp_account_key(user.id)
-    bloque, delai = is_blocked(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
-    if bloque:
-        reponse = render(request, "mfa_recuperation.html", title="Code de secours",
-                         msg="Trop d'essais : réessayez plus tard.", level="error",
-                         next_url=next)
-        reponse.status_code = 429
-        reponse.headers["Retry-After"] = str(delai)
-        return reponse
-    empreinte = totp_service.hash_recovery_code(code)
-    ligne = None
-    for candidat in db.execute(
-        select(RecoveryCode).where(
-            RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None)
-        )
-    ).scalars():
-        if _hmac.compare_digest(candidat.code_hash, empreinte):
-            ligne = candidat
-            break
-    if ligne is None:
-        check_and_record(db, cle, TOTP_ACCOUNT_LIMIT, TOTP_WINDOW_SECONDS)
-        logger.warning("mfa.recuperation échec user_id=%s ip=%s", user.id, ip)
-        return render(request, "mfa_recuperation.html", title="Code de secours",
-                      msg="Code de secours invalide.", level="error", next_url=next)
-    reset_key(db, cle)
-    ligne.used_at = _utcnow()
-    destination = _destination_sure(next)
-    jeton = create_session(
-        db, user, ip=ip, user_agent=request.headers.get("user-agent", ""),
-        mfa_passed=True,
-    )
-    log_action(db, action="MFA_RECOVERY_USED", entity="User", entity_id=user.id,
-               user_id=user.id, ip_address=ip)
-    db.commit()
-    logger.info("mfa.recuperation succès user_id=%s ip=%s", user.id, ip)
-    reponse = _rediriger(destination, "Connecté avec un code de secours (usage unique).", "info")
-    clear_mfa_pending_cookie(reponse)
-    login_user(reponse, jeton)
-    return reponse
 
 
 # ---------------------------------------------------------------------------
@@ -574,16 +419,32 @@ def desactiver(
     return _rediriger("/mfa/enroler", "Second facteur désactivé.", "info")
 
 
+@router.get("/assistance", response_class=HTMLResponse)
+def page_assistance(request: Request) -> HTMLResponse:
+    """Aide publique : aucune donnée de compte, aucun changement d'état."""
+    from app.services.mailer import valid_email
+    from urllib.parse import quote
+
+    email = (settings.support_email or "").strip()
+    return _sans_cache(render(
+        request, "assistance.html", title="Assistance",
+        support_email=email if valid_email(email) else None,
+        support_mailto="mailto:" + quote(email, safe="@.+-_") if valid_email(email) else None,
+    ))
+
+
 @router.get("/mon-compte", response_class=HTMLResponse)
 def page_mon_compte(
     request: Request,
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
+    db: Session = Depends(get_db),
 ) -> HTMLResponse:
     """Profil personnel : uniquement l'identité de la session authentifiée."""
+    facteur = db.get(UserTotp, user.id)
     return _sans_cache(render(
         request, "mon_compte.html", user=user, company=company,
-        title="Mon profil", active="",
+        title="Mon profil", active="", mfa_active=bool(facteur and facteur.enabled),
     ))
 
 

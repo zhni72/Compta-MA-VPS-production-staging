@@ -354,27 +354,6 @@ class TestMfaWeb:
         reponse = client.post("/mfa/verifier", data={"code": code, "next": "/"})
         assert reponse.status_code == 200 and "invalide" in reponse.text.lower()
 
-    def test_recuperation_usage_unique(self, client, db: Session, ctx: dict):
-        _activer_mfa(db, ctx["user"])
-        codes = totp_service.generate_recovery_codes()
-        for c in codes:
-            db.add(RecoveryCode(user_id=ctx["user"].id,
-                                code_hash=totp_service.hash_recovery_code(c)))
-        db.commit()
-        client.post("/connexion", data={"email": "admin@test.ma",
-                                        "password": "MotDePasse123", "next": "/"})
-        reponse = client.post("/mfa/recuperation",
-                              data={"code": codes[0], "next": "/"},
-                              follow_redirects=False)
-        assert reponse.status_code == 303, reponse.text
-        assert client.cookies.get("compta_session") is not None
-        # Second usage du même code : refusé.
-        client.cookies.clear()
-        client.post("/connexion", data={"email": "admin@test.ma",
-                                        "password": "MotDePasse123", "next": "/"})
-        reponse = client.post("/mfa/recuperation",
-                              data={"code": codes[0], "next": "/"})
-        assert reponse.status_code == 200 and "invalide" in reponse.text.lower()
 
     def test_transition_redirige_enrolement(self, client, db: Session, ctx: dict, monkeypatch):
         monkeypatch.setattr(settings, "mfa_required_privileged", True, raising=False)

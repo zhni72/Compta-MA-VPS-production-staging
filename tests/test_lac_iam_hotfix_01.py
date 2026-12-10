@@ -15,13 +15,17 @@ Python), l'absence de substitution par les rôles, la présence d'un mécanisme 
 renouvellement sécurisé et les contrôles de sécurité associés.
 Ne rejoue pas les audits historiques non impactés.
 
-**Mise à jour LAC-IAM-02 §S02** : les codes de secours ne sont plus générés ni
+**Historique LAC-IAM-02 §S02** : les codes de secours ne sont plus générés ni
 affichés à l'enrôlement — ils sont **strictement optionnels** et créés à la
 demande (mot de passe + TOTP) depuis la page Sécurité. Le contrat de rendu de ce
 hotfix est donc exercé sur l'écran d'**émission à la demande**
 (`/mfa/codes/renouveler`), qui réutilise `mfa_codes.html` : la garantie testée
 (10 codes distincts réellement rendus, jamais substitués par les codes de rôle,
 empreintes seules en base) reste identique.
+
+LAC-IAM-UX-FINAL-02 : émission et utilisation retirées. Les tests de cette
+fonctionnalité abandonnée sont remplacés par les refus Web/API et le
+ré-enrôlement administré dans test_lac_iam_ux_final_02.py.
 """
 
 from __future__ import annotations
@@ -80,7 +84,7 @@ def _empreintes(db: Session, user_id: int, *, usage: bool = False) -> set[str]:
 
 
 def _enroler(
-    client, db: Session, user: User, *, generer_codes: bool = True
+    client, db: Session, user: User, *, generer_codes: bool = False
 ) -> tuple[bytes, list[str], str]:
     """Parcourt l'enrôlement web réel puis, au besoin, l'émission opt-in.
 
@@ -106,34 +110,8 @@ def _enroler(
     db.expire_all()
     # S02 : aucun code de secours créé automatiquement à l'enrôlement.
     assert _empreintes(db, user.id) == set()
-    if not generer_codes:
-        return secret, [], ""
-    _autoriser_nouveau_pas(db, user)
-    emission = _renouveler(
-        client, {"password": MOT_DE_PASSE, "code": _code_courant(secret)}
-    )
-    assert emission.status_code == 200, emission.text
-    return secret, _codes_affiches(emission.text), emission.text
-
-
-def _autoriser_nouveau_pas(db: Session, user: User) -> None:
-    """Simule un pas de temps écoulé (l'enrôlement a consommé le pas courant).
-
-    `last_counter` est un compteur anti-rejeu : sans cela, le renouvellement
-    immédiat dans la même fenêtre de 30 s serait refusé comme rejeu — un
-    comportement voulu (RFC 6238 §5.2), neutralisé ici pour rendre le test
-    déterministe.
-    """
-    enrolement = db.get(UserTotp, user.id)
-    enrolement.last_counter = totp_service.current_counter() - 2
-    db.commit()
-    db.expire_all()
-
-
-def _renouveler(client, data: dict, **kwargs):
-    return client.post("/mfa/codes/renouveler", data=data,
-                       follow_redirects=False, **kwargs)
-
+    assert not generer_codes
+    return secret, [], ""
 
 
 # ---------------------------------------------------------------------------
@@ -147,58 +125,20 @@ class TestRenduCodesSecours:
         assert codes == []
         assert _empreintes(db, ctx["user"].id) == set()
         page = client.get("/mfa/codes")
-        assert page.status_code == 200
-        assert _codes_affiches(page.text) == []
-        assert "Générer les codes" in page.text
+        assert page.status_code == 404
 
-    def test_generation_sur_demande_affiche_dix_codes_distincts(self, client, db: Session,
-                                                               ctx: dict):
-        _, codes, html = _enroler(client, db, ctx["user"])
-        assert len(codes) == 10, html[-2000:]
-        assert len(set(codes)) == 10
-        assert "Notez ces 10 codes" in html
 
-    def test_codes_affiches_correspondent_aux_empreintes(self, client, db: Session,
-                                                         ctx: dict):
-        _, codes, _ = _enroler(client, db, ctx["user"])
-        attendues = {totp_service.hash_recovery_code(c) for c in codes}
-        assert attendues == _empreintes(db, ctx["user"].id)
 
-    def test_aucune_substitution_par_les_codes_de_roles(self, client, db: Session,
-                                                        ctx: dict):
-        _, codes, _ = _enroler(client, db, ctx["user"])
-        roles = ctx["user"].role_codes
-        assert roles  # ADMIN + EXPERT_COMPTABLE
-        for code in codes:
-            assert code not in roles
-        assert "ADMIN" not in codes
-        assert not (set(codes) & roles)
 
     def test_role_admin_conserve_dans_la_navigation(self, client, db: Session, ctx: dict):
-        _, _, html = _enroler(client, db, ctx["user"])
+        _enroler(client, db, ctx["user"], generer_codes=False)
+        html = client.get("/").text
         # La navigation (base.html) doit continuer d'afficher l'utilisateur et
         # son rôle : aucune régression du contexte RBAC.
         assert ctx["user"].full_name in html
         assert "Administrateur" in html or "Expert-comptable" in html
         assert "Déconnexion" in html
 
-    def test_affichage_unique_pas_de_restitution(self, client, db: Session, ctx: dict):
-        _, codes, _ = _enroler(client, db, ctx["user"])
-        statut = client.get("/mfa/codes")
-        assert statut.status_code == 200
-        for code in codes:
-            assert code not in statut.text
-        assert "10" in statut.text  # compteur de codes restants
-        # Nouvelle confirmation : refusée (second facteur déjà actif), aucun code
-        # réaffiché et la session reste valide (pas de retour à l'enrôlement).
-        reponse = client.post("/mfa/enroler/confirmer", data={"code": "000000"},
-                              follow_redirects=False)
-        assert reponse.status_code == 303
-        for code in codes:
-            assert code not in reponse.text
-        # Seules les empreintes sont stockées, jamais les codes en clair.
-        assert all(len(e) == 64 for e in _empreintes(db, ctx["user"].id))
-        assert not (set(codes) & _empreintes(db, ctx["user"].id))
 
     def test_base_ne_masque_plus_le_contexte(self, ctx: dict):
         """Le gabarit de base ne doit plus écraser une variable de contexte."""
@@ -221,168 +161,6 @@ class TestRenduCodesSecours:
 # ---------------------------------------------------------------------------
 # 7-14. Renouvellement sécurisé des codes de secours
 # ---------------------------------------------------------------------------
-class TestRenouvellementCodesSecours:
-    def test_renouvellement_affiche_dix_nouveaux_codes(self, client, db: Session, ctx: dict):
-        secret, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE,
-                                       "code": _code_courant(secret)})
-        assert reponse.status_code == 200, reponse.text
-        nouveaux = _codes_affiches(reponse.text)
-        assert len(nouveaux) == 10
-        assert len(set(nouveaux)) == 10
-        assert not (set(nouveaux) & set(anciens))
-        # Seules des empreintes SHA-256 (64 hex) sont stockées.
-        assert {totp_service.hash_recovery_code(c) for c in nouveaux} == \
-            _empreintes(db, ctx["user"].id)
-        assert "no-store" in reponse.headers.get("cache-control", "")
-
-    def test_anciens_codes_invalides_apres_renouvellement(self, client, db: Session,
-                                                          ctx: dict):
-        secret, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE,
-                                       "code": _code_courant(secret)})
-        assert reponse.status_code == 200
-        restantes = _empreintes(db, ctx["user"].id)
-        assert len(restantes) == 10
-        for ancien in anciens:
-            assert totp_service.hash_recovery_code(ancien) not in restantes
-        toutes = db.execute(
-            select(RecoveryCode).where(RecoveryCode.user_id == ctx["user"].id)
-        ).scalars().all()
-        assert len(toutes) == 10  # aucune trace résiduelle utilisable
-
-    def test_nouveaux_codes_usage_unique(self, client, db: Session, ctx: dict):
-        secret, _, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE,
-                                       "code": _code_courant(secret)})
-        assert reponse.status_code == 200, reponse.text[-1500:]
-        nouveaux = _codes_affiches(reponse.text)
-        assert len(nouveaux) == 10, reponse.text[-1500:]
-        cible = nouveaux[0]
-
-        def _tentative(c):
-            client.cookies.clear()
-            client.post("/connexion", data={"email": "admin@test.ma",
-                                            "password": MOT_DE_PASSE, "next": "/"},
-                        follow_redirects=False)
-            return client.post("/mfa/recuperation", data={"code": c, "next": "/"},
-                               follow_redirects=False)
-
-        assert _tentative(cible).status_code == 303  # accepté une fois
-        second = _tentative(cible)                    # rejoué : refusé
-        assert second.status_code == 200
-        assert "invalide" in second.text.lower()
-
-    def test_renouvellement_trace_en_audit_sans_secret(self, client, db: Session,
-                                                       ctx: dict):
-        def _rotations() -> list[AuditLog]:
-            return list(db.execute(
-                select(AuditLog)
-                .where(AuditLog.action == "MFA_RECOVERY_CODES_ROTATED")
-                .order_by(AuditLog.id)
-            ).scalars())
-
-        secret, _, _ = _enroler(client, db, ctx["user"])
-        # L'émission opt-in du helper a déjà produit une rotation : on mesure le
-        # delta pour rester insensible au nombre d'émissions précédentes.
-        avant = len(_rotations())
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE,
-                                       "code": _code_courant(secret)})
-        nouveaux = _codes_affiches(reponse.text)
-        db.expire_all()
-        evenements = _rotations()
-        assert len(evenements) == avant + 1
-        trace = f"{evenements[-1].payload_json}{evenements[-1].action}"
-        for code in nouveaux:
-            assert code not in trace
-            assert totp_service.hash_recovery_code(code) not in trace
-
-
-    def test_refus_sans_session(self, client):
-        reponse = client.request(
-            "POST", "/mfa/codes/renouveler",
-            data={"password": MOT_DE_PASSE, "code": "123456"},
-            follow_redirects=False,
-        )
-        assert reponse.status_code == 303
-        assert "/connexion" in reponse.headers["location"]
-
-    def test_refus_sans_csrf(self, client, db: Session, ctx: dict):
-        secret, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        # Requête brute : le jeton anti-CSRF n'est pas injecté comme le fait le
-        # client de test pour les appels de haut niveau.
-        reponse = client.request(
-            "POST", "/mfa/codes/renouveler",
-            data={"password": MOT_DE_PASSE, "code": _code_courant(secret)},
-            follow_redirects=False,
-        )
-        assert reponse.status_code == 403
-        assert {totp_service.hash_recovery_code(c) for c in anciens} == \
-            _empreintes(db, ctx["user"].id)
-
-    def test_refus_mot_de_passe_invalide(self, client, db: Session, ctx: dict):
-        secret, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": "MauvaisMotDePasse1",
-                                       "code": _code_courant(secret)})
-        assert reponse.status_code == 303
-        assert {totp_service.hash_recovery_code(c) for c in anciens} == \
-            _empreintes(db, ctx["user"].id)
-
-    def test_refus_code_totp_invalide(self, client, db: Session, ctx: dict):
-        _, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE, "code": "000000"})
-        assert reponse.status_code == 303
-        assert {totp_service.hash_recovery_code(c) for c in anciens} == \
-            _empreintes(db, ctx["user"].id)
-
-    def test_refus_si_non_enrole(self, client, db: Session, ctx: dict):
-        _connecter(client)
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE, "code": "123456"})
-        assert reponse.status_code == 303
-        assert "/mfa/enroler" in reponse.headers["location"]
-        assert _empreintes(db, ctx["user"].id) == set()
-
-    def test_page_codes_ne_divulgue_aucun_code(self, client, db: Session, ctx: dict):
-        _, codes, _ = _enroler(client, db, ctx["user"])
-        page = client.get("/mfa/codes")
-        assert page.status_code == 200
-        assert "no-store" in page.headers.get("cache-control", "")
-        for code in codes:
-            assert code not in page.text
-        assert "Renouveler les codes" in page.text
-        assert "csrf_token" in page.text
-
-    def test_secret_totp_preserve_par_le_renouvellement(self, client, db: Session,
-                                                        ctx: dict):
-        secret, _, _ = _enroler(client, db, ctx["user"])
-        empreinte_secret = db.get(UserTotp, ctx["user"].id).secret_encrypted
-        _autoriser_nouveau_pas(db, ctx["user"])
-        _renouveler(client, {"password": MOT_DE_PASSE, "code": _code_courant(secret)})
-        db.expire_all()
-        enrolement = db.get(UserTotp, ctx["user"].id)
-        assert enrolement.secret_encrypted == empreinte_secret
-        assert enrolement.enabled is True
-        assert totp_service.decrypt_secret(enrolement.secret_encrypted) == secret
-
-    def test_aucun_code_dans_les_journaux(self, client, db: Session, ctx: dict,
-                                          caplog):
-        caplog.set_level(logging.DEBUG)
-        secret, anciens, _ = _enroler(client, db, ctx["user"])
-        _autoriser_nouveau_pas(db, ctx["user"])
-        reponse = _renouveler(client, {"password": MOT_DE_PASSE,
-                                       "code": _code_courant(secret)})
-        nouveaux = _codes_affiches(reponse.text)
-        statut = client.get("/mfa/codes").text  # page d'état : aucun code
-        for code in (*anciens, *nouveaux, secret.hex(), _code_courant(secret)):
-            assert code not in caplog.text
-            assert code not in statut
 
 
 
@@ -427,15 +205,3 @@ class TestNonRegressionIam:
                               data={"kind": "client", "name": "Client Interdit"},
                               follow_redirects=False)
         assert reponse.status_code == 403
-
-    def test_recuperation_code_secours_toujours_fonctionnelle(self, client, db: Session,
-                                                              ctx: dict):
-        _, codes, _ = _enroler(client, db, ctx["user"])
-        client.cookies.clear()
-        _connecter(client)
-        reponse = client.post("/mfa/recuperation",
-                              data={"code": codes[0], "next": "/"},
-                              follow_redirects=False)
-        assert reponse.status_code == 303
-        assert reponse.headers["location"].startswith("/")
-        assert "compta_session" in reponse.cookies

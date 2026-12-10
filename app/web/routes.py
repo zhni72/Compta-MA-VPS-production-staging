@@ -2077,7 +2077,7 @@ def reinitialiser_mfa_compte(
     if user.id == user_id:
         return redirect_to(
             "/parametres/utilisateurs",
-            "Réinitialisez votre propre second facteur depuis la page Sécurité.",
+            "Contactez l’assistance pour réinitialiser votre propre second facteur.",
             "error",
         )
     try:
@@ -2107,7 +2107,7 @@ def reinitialiser_mfa_compte(
     _notifier_changement(
         db, cible,
         "Votre second facteur a été réinitialisé par un administrateur. "
-        "Vos sessions sont fermées et vos codes de secours ne sont plus valables. "
+        "Vos sessions sont fermées et votre ancien second facteur ne fonctionne plus. "
         "Demandez le code d'autorisation de ré-enrôlement à votre administrateur "
         "(communication hors e-mail), puis reconnectez-vous.",
     )

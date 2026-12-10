@@ -6,8 +6,8 @@ Périmètre prouvé ici (numérotation du lot) :
 
 - **S01** : après confirmation de l'enrôlement, la session de transition est
   remplacée par une session validée MFA (plus de boucle 303 `/` ↔ `/mfa/enroler`).
-- **S02** : aucun code de secours n'est créé automatiquement ; ils sont générés
-  à la demande depuis la page Sécurité (mot de passe + TOTP exigés).
+- **S02** : les anciens codes de secours ne sont plus générés ni utilisables.
+  Le refus Web/API est couvert par test_lac_iam_ux_final_02.py.
 - **S03** : la réinitialisation MFA par un administrateur exige rôle ADMIN,
   ré-authentification, motif obligatoire, périmètre (jamais soi-même, SUPERADMIN
   réservé au SUPERADMIN) et laisse une trace d'audit exploitable.
@@ -157,62 +157,9 @@ class TestS02CodesOptIn:
         page = client.get("/mfa/enroler")
         assert "Aucun code de secours actif" not in page.text
         assert 'action="/mfa/codes/renouveler"' not in page.text
-        assert 'href="/mfa/codes"' in page.text  # accès volontaire via le menu
+        assert 'href="/mfa/codes"' not in page.text
 
-    def test_generation_sur_demande_exige_mot_de_passe_et_totp(self, client, db: Session, ctx):
-        _connecter(client)  # session pleine AVANT l'enrôlement
-        secret = _activer_mfa(db, ctx["user"])
-        page = client.get("/mfa/codes")
-        assert page.status_code == 200 and "Générer des codes de secours" in page.text
-        # Mot de passe erroné : aucun code créé.
-        client.post("/mfa/codes/renouveler",
-                    data={"password": "MauvaisMotDePasse!", "code": _code_courant(secret)})
-        assert db.query(RecoveryCode).filter(
-            RecoveryCode.user_id == ctx["user"].id
-        ).count() == 0
-        # TOTP erroné : aucun code créé.
-        client.post("/mfa/codes/renouveler",
-                    data={"password": "MotDePasse123", "code": "000000"})
-        assert db.query(RecoveryCode).filter(
-            RecoveryCode.user_id == ctx["user"].id
-        ).count() == 0
-        # Preuve complète : 10 codes affichés une seule fois.
-        reponse = client.post("/mfa/codes/renouveler",
-                              data={"password": "MotDePasse123",
-                                    "code": _code_courant(secret)})
-        assert reponse.status_code == 200 and "usage unique" in reponse.text
-        actifs = db.execute(
-            select(RecoveryCode).where(
-                RecoveryCode.user_id == ctx["user"].id, RecoveryCode.used_at.is_(None)
-            )
-        ).scalars().all()
-        assert len(actifs) == 10
 
-    def test_renouvellement_invalide_les_anciens(self, client, db: Session, ctx):
-        _connecter(client)
-        secret = _activer_mfa(db, ctx["user"])
-        compteur = totp_service.current_counter()
-        client.post("/mfa/codes/renouveler",
-                    data={"password": "MotDePasse123", "code": _code_courant(secret)})
-        empreintes = {c.code_hash for c in db.execute(
-            select(RecoveryCode).where(RecoveryCode.user_id == ctx["user"].id)
-        ).scalars().all()}
-        assert len(empreintes) == 10
-        # Rejeu du même pas temporel : refusé (anti-rejeu), codes inchangés.
-        client.post("/mfa/codes/renouveler",
-                    data={"password": "MotDePasse123", "code": _code_courant(secret)})
-        inchangees = {c.code_hash for c in db.execute(
-            select(RecoveryCode).where(RecoveryCode.user_id == ctx["user"].id)
-        ).scalars().all()}
-        assert inchangees == empreintes
-        # Pas temporel suivant : renouvellement accepté, anciens codes invalidés.
-        client.post("/mfa/codes/renouveler",
-                    data={"password": "MotDePasse123",
-                          "code": totp_service.code_at(secret, compteur + 1)})
-        nouvelles = {c.code_hash for c in db.execute(
-            select(RecoveryCode).where(RecoveryCode.user_id == ctx["user"].id)
-        ).scalars().all()}
-        assert len(nouvelles) == 10 and not (empreintes & nouvelles)
 
 
 # ---------------------------------------------------------------------------

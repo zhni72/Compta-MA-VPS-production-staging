@@ -983,8 +983,8 @@ class TestLectureSeuleSansEcriture:
             if chemin.startswith("/api") or chemin in (
                 "/connexion", "/deconnexion", "/demande-acces", "/verifier-email", "/invitation",
                 "/mot-de-passe-oublie", "/reinitialiser", "/mfa/enroler/autoriser",
-                "/mfa/enroler/confirmer", "/mfa/codes/renouveler", "/mfa/verifier",
-                "/mfa/recuperation", "/mfa/desactiver", "/sessions/{jti}/revoquer",
+                "/mfa/enroler/confirmer", "/mfa/verifier",
+                "/mfa/desactiver", "/sessions/{jti}/revoquer",
             ):
                 continue
             dependances = getattr(getattr(route, "dependant", None), "dependencies", [])
@@ -1007,7 +1007,7 @@ class TestLectureSeuleSansEcriture:
                 continue
             chemin = getattr(route, "path", "")
             if not chemin.startswith("/api") or chemin in (
-                "/api/auth/token", "/api/auth/mfa/verify", "/api/auth/mfa/recover",
+                "/api/auth/token", "/api/auth/mfa/verify",
             ):
                 continue
             dependances = getattr(getattr(route, "dependant", None), "dependencies", [])
