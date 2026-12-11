@@ -55,7 +55,7 @@ def effective_roles(db, user_id, company_id):
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         member = db.get(TrainingMember, (training.id, user_id), populate_existing=True)
         if (not (settings.is_demo or settings.environment == 'test') or training.archived_at is not None
-                or not training.starts_at <= now < training.ends_at or member is None or member.revoked):
+                or training.draft or not training.starts_at <= now < training.ends_at or member is None or member.revoked):
             return frozenset()
         if member.kind == 'learner' and (training.kind == 'group' or training.owner_id == user_id):
             allowed = {'COMPTABLE'}

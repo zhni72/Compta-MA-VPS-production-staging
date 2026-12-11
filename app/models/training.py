@@ -12,6 +12,7 @@ class TrainingSpace(Base):
         ForeignKeyConstraint(['company_id', 'organization_id'], ['companies.id', 'companies.organization_id'], name='fk_training_company_org'),
         CheckConstraint("(kind = 'individual' AND owner_id IS NOT NULL) OR (kind = 'group' AND owner_id IS NULL)", name=conv('ck_training_space_kind')),
         CheckConstraint('ends_at > starts_at', name=conv('ck_training_space_dates')),
+        CheckConstraint("max_learners IS NULL OR (max_learners BETWEEN 1 AND 500 AND kind = 'group')", name=conv("ck_training_capacity")),
         CheckConstraint("parent_group_id IS NULL OR kind = 'individual'", name=conv('ck_training_parent_kind')),
         UniqueConstraint('parent_group_id', 'owner_id', name='uq_training_group_owner'),
     )
@@ -26,6 +27,11 @@ class TrainingSpace(Base):
     ends_at: Mapped[datetime] = mapped_column(DateTime)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_by: Mapped[int] = mapped_column(ForeignKey('users.id'))
+    description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    objectives: Mapped[str] = mapped_column(Text, default="", server_default="")
+    max_learners: Mapped[int | None] = mapped_column()
+    responsible_trainer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_training_responsible_trainer"))
+    draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class TrainingMember(Base):
@@ -71,3 +77,11 @@ class TrainingInvitation(Base):
     kind: Mapped[str] = mapped_column(String(12))
     space_id: Mapped[int | None] = mapped_column(ForeignKey('training_spaces.id'))
     space_name: Mapped[str | None] = mapped_column(String(150))
+    options_json: Mapped[str | None] = mapped_column(Text)
+
+
+class TrainingAdminGrant(Base):
+    """Autorisation temporaire, limitée à la session et à la gestion formation."""
+    __tablename__ = "training_admin_grants"
+    jti: Mapped[str] = mapped_column(ForeignKey("user_sessions.jti", ondelete="CASCADE"), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)

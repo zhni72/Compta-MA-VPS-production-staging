@@ -248,10 +248,12 @@ def test_admin_http_mfa_and_invitation_revocation(db,setup,monkeypatch):
         with TestClient(app) as c:
             c.cookies.set('compta_session',token)
             assert c.get('/formation').status_code==200
-            data={'name':'Groupe neuf','kind':'group','owner_id':'','reauth_password':password,'reauth_code':totp.code_at(factor,totp.current_counter())}
+            data={'name':'Groupe neuf','kind':'group','owner_id':''}
             assert c.post('/formation/espaces',data=data,follow_redirects=False).status_code==403
             assert c.post('/formation/espaces',data=data,headers={'X-CSRF-Token':csrf},follow_redirects=False).status_code==303
-            assert c.post('/formation/espaces',data=data,headers={'X-CSRF-Token':csrf},follow_redirects=False).status_code==403
+            proof={'reauth_password':password,'reauth_code':totp.code_at(factor,totp.current_counter())}
+            assert c.post('/formation/confirmation',data=proof,headers={'X-CSRF-Token':csrf},follow_redirects=False).status_code==303
+            assert c.post('/formation/confirmation',data=proof,headers={'X-CSRF-Token':csrf},follow_redirects=False).status_code==403
             assert db.scalar(select(func.count(TrainingSpace.id)))==1
     finally:app.dependency_overrides.clear()
     req=tr.issue_invitation(db,admin.id,'new@example.test','A','B','individual',space_name='Dossier')

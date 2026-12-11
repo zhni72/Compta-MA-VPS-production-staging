@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ space.name }}</h1><p>{{ 'Formateur' if member.kind=='trainer' else 'Stagiaire' }} · Accès jusqu'au {{ space.ends_at.strftime('%d/%m/%Y %H:%M') }} UTC · Dossier fictif</p>
+<p>Réf. FOR-{{ '%06d'|format(space.id) }} · Début {{ space.starts_at.strftime('%d/%m/%Y %H:%M') }} UTC</p><p>{{ space.description }}</p><p>{{ space.objectives }}</p>
 <p><a href="/formation">Mes espaces de formation</a></p><form method="post" action="/workspace/dossier"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="company_id" value="{{ space.company_id }}"><button type="submit" class="btn">Ouvrir le dossier comptable de formation</button></form>
 <section class="card"><h2>Suivi pédagogique</h2><p>Devoirs : {{ tasks|length }} · {% if member.kind=='learner' %}Remis : {{ submitted }} · Évalués : {{ reviewed }}{% else %}Remises : {{ submissions.values() | map('length') | sum }} · Évaluées : {{ reviewed }}{% endif %}</p></section>
 {% if member.kind=='trainer' %}<section class="card"><h2>Créer un devoir</h2><form method="post" action="/formation/{{ space.id }}/devoirs">

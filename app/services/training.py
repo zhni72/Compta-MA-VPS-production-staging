@@ -1,13 +1,14 @@
 """Provisionnement et suivi pédagogiques. Toutes les mutations sont transactionnelles.
 L'identité IAM reste indépendante. Aucun dossier réel ou historique n'est recyclé.
 """
-from datetime import datetime, timedelta, timezone
-from sqlalchemy import select
+from datetime import date, datetime, time, timedelta, timezone
+import json
+from sqlalchemy import select, func
 from app.core.config import settings
 from app.core.audit import log_action
 from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, is_platform_admin
 from app.db.seed import create_company, get_or_create_fiscal_year
-from app.models import Company, User, PlatformAdminAssignment
+from app.models import Company, User, PlatformAdminAssignment, FiscalYear
 from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission
 
 
@@ -55,7 +56,34 @@ def _space(db, space_id, lock=False):
 
 
 def _open(space):
-    return space.archived_at is None and space.starts_at <= now() < space.ends_at
+    return not space.draft and space.archived_at is None and space.starts_at <= now() < space.ends_at
+
+
+def _enrollable(space):
+    return space.archived_at is None and now() < space.ends_at
+
+
+def parameters(*, starts_on="", ends_on="", days=None, years=(2025, 2026), max_learners=None, description="", objectives="", draft=False):
+    """Dates calendaires UTC, date de fin incluse; seuls les exercices qualifiés sont proposés."""
+    moment = now()
+    try:
+        start = datetime.combine(date.fromisoformat(starts_on), time.min) if starts_on else moment
+        end = datetime.combine(date.fromisoformat(ends_on) + timedelta(days=1), time.min) if ends_on else start + timedelta(days=settings.formation_days if days is None else days)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise TrainingDenied("Dates ou durée invalides") from exc
+    _require(end > moment and start < end and end-start <= timedelta(days=365))
+    _require(bool(years) and set(years) <= {2025, 2026})
+    _require(max_learners is None or (type(max_learners) is int and 1 <= max_learners <= 500))
+    _require(len(description.strip()) <= 4000 and len(objectives.strip()) <= 4000)
+    return dict(start=start, end=end, years=sorted(set(years)), max_learners=max_learners, description=description.strip(), objectives=objectives.strip(), draft=draft)
+
+
+def status(space):
+    if space.archived_at: return "Archivé"
+    if now() >= space.ends_at: return "Terminé"
+    if space.draft: return "Brouillon"
+    if now() < space.starts_at: return "Planifié"
+    return "Actif"
 
 
 def _audit(db, action, s, actor, payload=None):
@@ -69,39 +97,74 @@ def _enroll(db, actor_id, s, user_id, kind, *, distributed_self=False):
         _require(actor_id == user_id and kind == 'trainer' and s.parent_group_id is not None)
     if s.parent_group_id is not None:
         participant(db, user_id, s.parent_group_id, kind)
-    _require(_open(s) and kind in ('learner', 'trainer'))
+    _require(_enrollable(s) and kind in ('learner', 'trainer'))
+    if kind == 'learner' and s.max_learners is not None:
+        count = db.scalar(select(func.count()).select_from(TrainingMember).where(TrainingMember.space_id == s.id, TrainingMember.kind == 'learner', TrainingMember.revoked.is_(False)))
+        _require(count < s.max_learners)
     _require(kind != 'learner' or s.kind == 'group' or s.owner_id == user_id)
     _require(s.owner_id != user_id or kind == 'learner')
     _require(db.get(TrainingMember, (s.id, user_id)) is None)
     db.add(TrainingMember(space_id=s.id, user_id=user_id, kind=kind))
+    if kind == 'trainer' and s.responsible_trainer_id is None:
+        s.responsible_trainer_id = user_id
     _grant_company_roles(db, user_id, s.company_id, ['COMPTABLE' if kind == 'learner' else 'LECTEUR'])
     _audit(db, 'TRAINING_MEMBER_ADDED', s, actor_id, {'user_id': user_id, 'kind': kind})
 
 
-def create_space(db, actor_id, name, kind, owner_id=None):
+def create_space(db, actor_id, name, kind, owner_id=None, *, trainer_id=None, options=None):
     _admin(db, actor_id)
     name = _text(name, 150)
     _require(kind in ('individual', 'group'))
     _require((kind == 'individual') == (owner_id is not None))
     if owner_id is not None:
         _target(db, actor_id, owner_id)
-    return _new_space(db, actor_id, name, kind, owner_id)
+    options = options or parameters()
+    _require(kind == "group" or options["max_learners"] is None)
+    if trainer_id is not None:
+        _target(db, actor_id, trainer_id)
+        _require(trainer_id != owner_id)
+    s = _new_space(db, actor_id, name, kind, owner_id, options=options)
+    if trainer_id is not None:
+        _enroll(db, actor_id, s, trainer_id, "trainer")
+    return s
 
 
-def _new_space(db, actor_id, name, kind, owner_id, parent=None):
-    # New empty fictional company only; no clone, no real identity/ICE, no legacy seed.
-    _require(1 <= settings.formation_days <= 365)
-    c = create_company(db, 'FORMATION FICTIVE - ' + name, year=2025, require_ice=False)
-    get_or_create_fiscal_year(db, c, 2026)
-    start = now()
+def _new_space(db, actor_id, name, kind, owner_id, parent=None, options=None):
+    # No legacy dossier is cloned or reused.
+    if parent is not None:
+        years = list(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id==parent.company_id).order_by(FiscalYear.year)))
+        options = dict(start=now(), end=parent.ends_at, years=years, max_learners=None, description=parent.description, objectives=parent.objectives, draft=False)
+    options = options or parameters()
+    c = create_company(db, 'FORMATION FICTIVE - ' + name, year=options['years'][0], require_ice=False)
+    for year in options['years'][1:]:
+        get_or_create_fiscal_year(db, c, year)
     s = TrainingSpace(organization_id=c.organization_id, company_id=c.id, name=name, kind=kind,
-                      owner_id=owner_id, parent_group_id=parent.id if parent else None, starts_at=start,
-                      ends_at=min(start+timedelta(days=settings.formation_days),parent.ends_at) if parent else start+timedelta(days=settings.formation_days), created_by=actor_id)
+                      owner_id=owner_id, parent_group_id=parent.id if parent else None, starts_at=options['start'],
+                      ends_at=options['end'], created_by=actor_id, max_learners=options['max_learners'],
+                      description=options['description'], objectives=options['objectives'], draft=options['draft'])
     db.add(s); db.flush()
     _audit(db, 'TRAINING_SPACE_CREATED', s, actor_id, {'kind': kind})
     if owner_id is not None:
         _enroll(db, actor_id, s, owner_id, 'learner')
     return s
+
+
+def activate(db, actor_id, space_id):
+    _admin(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    _require(s.draft and _enrollable(s))
+    s.draft = False
+    db.flush()
+    _audit(db, 'TRAINING_SPACE_ACTIVATED', s, actor_id)
+
+
+def update_content(db, actor_id, space_id, description, objectives):
+    _admin(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    _require(_enrollable(s) and len(description.strip()) <= 4000 and len(objectives.strip()) <= 4000)
+    s.description, s.objectives = description.strip(), objectives.strip()
+    db.flush()
+    _audit(db, 'TRAINING_SPACE_CONTENT_UPDATED', s, actor_id)
 
 
 def distribute_case(db, actor_id, group_id, learner_id, name):
@@ -127,6 +190,8 @@ def revoke(db, actor_id, space_id, user_id):
     m = db.get(TrainingMember, (space_id, user_id), populate_existing=True)
     _require(m is not None and not m.revoked)
     m.revoked = True
+    if s.responsible_trainer_id == user_id:
+        s.responsible_trainer_id = None
     db.flush()
     _audit(db, 'TRAINING_MEMBER_REVOKED', s, actor_id, {'user_id': user_id})
 
@@ -202,7 +267,7 @@ def task_view(db, actor_id, space_id):
     return s, m, tasks, submissions
 
 
-def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=None, space_name=None):
+def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=None, space_name=None, *, individual_options=None):
     """Admin-only invitation into existing IAM. No public registration enabled."""
     from app.models import AccountRequest, DEMANDE_KIND_FORMATION, DEMANDE_INVITATION_EMISE
     from app.models.training import TrainingInvitation
@@ -218,10 +283,13 @@ def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=
         _require(space_id is None)
         space_name = _text(space_name or '', 150)
         company_name = space_name
+        if individual_options is not None:
+            _require(parameters(**individual_options)['max_learners'] is None)
     else:
+        _require(individual_options is None)
         _require(space_id is not None and not space_name)
         s = _space(db,space_id,lock=True)
-        _require(_open(s) and s.parent_group_id is None and (kind != 'learner' or s.kind == 'group'))
+        _require(_enrollable(s) and s.parent_group_id is None and (kind != 'learner' or s.kind == 'group'))
         company_name = s.name
         space_name = None
     iam._verrou_email(db,email)
@@ -234,7 +302,7 @@ def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=
         invitation_token_hash=iam.token_hash(token),invitation_expires_at=now()+timedelta(hours=settings.invitation_hours),
         assigned_roles='[]',assigned_company_ids='[]',decided_by=actor_id,decided_at=now())
     db.add(request); db.flush()
-    db.add(TrainingInvitation(request_id=request.id,kind=kind,space_id=space_id,space_name=space_name)); db.flush()
+    db.add(TrainingInvitation(request_id=request.id,kind=kind,space_id=space_id,space_name=space_name,options_json=json.dumps(individual_options) if individual_options is not None else None)); db.flush()
     subject, text, html = mail_content.invitation(first_name,token,'Formateur' if kind=='trainer' else 'Stagiaire')
     queue_email(db,to_email=email,subject=subject,body_text=text,body_html=html,kind='invitation',dedupe_key=f'invit-demande-{request.id}')
     log_action(db,'TRAINING_INVITATION_ISSUED','AccountRequest',request.id,user_id=actor_id,payload={'kind':kind,'space_id':space_id})
@@ -254,14 +322,15 @@ def accept_invitation(db, request, invitation, password_hash):
     else:
         _require(invitation.kind in ('learner','trainer') and invitation.space_id is not None and invitation.space_name is None)
         s = _space(db,invitation.space_id,lock=True)
-        _require(_open(s) and s.parent_group_id is None and (invitation.kind!='learner' or s.kind=='group'))
+        _require(_enrollable(s) and s.parent_group_id is None and (invitation.kind!='learner' or s.kind=='group'))
     iam._verrou_email(db,request.email)
     _require(not iam._compte_existant(db,request.email))
     user=User(email=request.email,full_name=f'{request.first_name} {request.last_name}'[:150],password_hash=password_hash,
               is_superadmin=False,status='actif',email_verified_at=now(),created_via_request_id=request.id)
     db.add(user); db.flush()
     if invitation.kind=='individual':
-        s=create_space(db,request.decided_by,invitation.space_name,'individual',user.id)
+        options=parameters(**json.loads(invitation.options_json)) if invitation.options_json else None
+        s=create_space(db,request.decided_by,invitation.space_name,'individual',user.id,options=options)
         invitation.space_id=s.id
     else:
         _enroll(db,request.decided_by,s,user.id,invitation.kind)
