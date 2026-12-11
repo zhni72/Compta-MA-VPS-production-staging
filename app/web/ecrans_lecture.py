@@ -740,6 +740,14 @@ def page_journaux(
     )
 
 
+def _pourcentage_fiscal(taux: Decimal) -> str:
+    """Presentation uniquement : 0.175 dans le registre devient 17,5 %."""
+    valeur = format(Decimal(str(taux)) * 100, "f")
+    if "." in valeur:
+        valeur = valeur.rstrip("0").rstrip(".")
+    return valeur.replace(".", ",") + " %"
+
+
 @router.get("/parametres/referentiels", response_class=HTMLResponse)
 def page_referentiels(
     request: Request,
@@ -756,14 +764,19 @@ def page_referentiels(
     lignes_is = [
         [
             str(annee),
-            " | ".join(f"{tranche} : {taux} %" for tranche, taux in rates.items()),
+            " | ".join(f"{tranche} : {_pourcentage_fiscal(taux)}" for tranche, taux in rates.items()),
         ]
         for annee, rates in sorted(IS_RATES_BY_YEAR.items())
     ]
     lignes_cm = [
         [
             str(annee),
-            " | ".join(f"{cle} = {valeur}" for cle, valeur in sorted(params.items())),
+            " | ".join((
+                f"Taux : {_pourcentage_fiscal(params['rate'])}",
+                f"Minimum : {_montant(params['minimum'])} DH",
+                f"Exonération : {params['exemption_months']} mois",
+                f"Butée depuis la constitution : {params['exemption_butee_months']} mois",
+            )),
         ]
         for annee, params in sorted(COTISATION_MINIMALE_BY_YEAR.items())
     ]
@@ -773,7 +786,7 @@ def page_referentiels(
             sources.append(
                 [
                     str(annee),
-                    source.get("parametre", ""),
+                    source["element"],
                     source.get("valeur", ""),
                     source.get("base", ""),
                     source.get("source", ""),
