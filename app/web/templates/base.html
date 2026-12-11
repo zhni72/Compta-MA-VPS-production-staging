@@ -74,6 +74,7 @@
   <nav class="sidebar" id="main-nav" aria-label="Navigation principale">
     <button type="button" class="nav-close" aria-controls="main-nav">Fermer le menu<span aria-hidden="true"> ✕</span></button>
     <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}"><span class="ico">▦</span>Tableau de bord</a>
+    {% if is_demo and user %}<a href="/formation" class="{{ 'active' if active == 'formation' }}">Formation</a>{% endif %}
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-commerce">Commerce<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-commerce">

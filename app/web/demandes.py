@@ -362,10 +362,17 @@ def accepter_invitation(
         return reponse
     # IAM-R05 : confirmation d'activation, dans la MÊME transaction que la
     # création du compte (aucune file d'attente si l'activation a échoué).
+    from app.models.training import TrainingInvitation, TrainingSpace
+    invitation = db.get(TrainingInvitation, demande.id)
+    if invitation is not None:
+        espace = db.get(TrainingSpace, invitation.space_id)
+        role_label = "Formateur" if invitation.kind == 'trainer' else "Stagiaire"
+        valid_until = espace.ends_at.strftime("%d/%m/%Y")
+    else:
+        role_label = ", ".join(sorted(role.code for role in user.roles)) or "LECTEUR"
+        valid_until = user.expires_at.strftime("%d/%m/%Y") if user.expires_at else "sans expiration"
     objet, texte, html = mail_content.activation_confirmee(
-        (user.full_name or demande.first_name or "").split(" ")[0],
-        ", ".join(sorted(role.code for role in user.roles)) or "LECTEUR",
-        user.expires_at.strftime("%d/%m/%Y") if user.expires_at else "sans expiration",
+        (user.full_name or demande.first_name or "").split(" ")[0], role_label, valid_until,
     )
     queue_email(db, to_email=user.email, subject=objet, body_text=texte,
                 body_html=html, kind="activation",

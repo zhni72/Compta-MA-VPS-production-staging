@@ -1,0 +1,283 @@
+"""Provisionnement et suivi pédagogiques. Toutes les mutations sont transactionnelles.
+L'identité IAM reste indépendante. Aucun dossier réel ou historique n'est recyclé.
+"""
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import select
+from app.core.config import settings
+from app.core.audit import log_action
+from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, is_platform_admin
+from app.db.seed import create_company, get_or_create_fiscal_year
+from app.models import Company, User, PlatformAdminAssignment
+from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission
+
+
+class TrainingDenied(ValueError):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def enabled():
+    return settings.is_demo or settings.environment == 'test'
+
+
+def _require(condition):
+    if not condition:
+        raise TrainingDenied('Action pédagogique non autorisée ou données invalides')
+
+
+def _text(value, limit):
+    value = value.strip()
+    _require(0 < len(value) <= limit)
+    return value
+
+
+def _admin(db, actor_id):
+    _require(enabled() and is_platform_admin(db, actor_id))
+
+
+def _target(db, actor_id, user_id):
+    _require(actor_id != user_id and _identity(db, user_id) is not None)
+    target = db.get(User, user_id)
+    _require(not target.is_superadmin and db.get(PlatformAdminAssignment, user_id) is None)
+    return target
+
+
+def _space(db, space_id, lock=False):
+    stmt = select(TrainingSpace).where(TrainingSpace.id == space_id).execution_options(populate_existing=True)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    s = db.execute(stmt).scalar_one_or_none()
+    _require(s is not None)
+    return s
+
+
+def _open(space):
+    return space.archived_at is None and space.starts_at <= now() < space.ends_at
+
+
+def _audit(db, action, s, actor, payload=None):
+    log_action(db, action, 'TrainingSpace', s.id, user_id=actor, company_id=s.company_id, payload=payload)
+
+
+def _enroll(db, actor_id, s, user_id, kind, *, distributed_self=False):
+    if not distributed_self:
+        _target(db, actor_id, user_id)
+    else:
+        _require(actor_id == user_id and kind == 'trainer' and s.parent_group_id is not None)
+    if s.parent_group_id is not None:
+        participant(db, user_id, s.parent_group_id, kind)
+    _require(_open(s) and kind in ('learner', 'trainer'))
+    _require(kind != 'learner' or s.kind == 'group' or s.owner_id == user_id)
+    _require(s.owner_id != user_id or kind == 'learner')
+    _require(db.get(TrainingMember, (s.id, user_id)) is None)
+    db.add(TrainingMember(space_id=s.id, user_id=user_id, kind=kind))
+    _grant_company_roles(db, user_id, s.company_id, ['COMPTABLE' if kind == 'learner' else 'LECTEUR'])
+    _audit(db, 'TRAINING_MEMBER_ADDED', s, actor_id, {'user_id': user_id, 'kind': kind})
+
+
+def create_space(db, actor_id, name, kind, owner_id=None):
+    _admin(db, actor_id)
+    name = _text(name, 150)
+    _require(kind in ('individual', 'group'))
+    _require((kind == 'individual') == (owner_id is not None))
+    if owner_id is not None:
+        _target(db, actor_id, owner_id)
+    return _new_space(db, actor_id, name, kind, owner_id)
+
+
+def _new_space(db, actor_id, name, kind, owner_id, parent=None):
+    # New empty fictional company only; no clone, no real identity/ICE, no legacy seed.
+    _require(1 <= settings.formation_days <= 365)
+    c = create_company(db, 'FORMATION FICTIVE - ' + name, year=2025, require_ice=False)
+    get_or_create_fiscal_year(db, c, 2026)
+    start = now()
+    s = TrainingSpace(organization_id=c.organization_id, company_id=c.id, name=name, kind=kind,
+                      owner_id=owner_id, parent_group_id=parent.id if parent else None, starts_at=start,
+                      ends_at=min(start+timedelta(days=settings.formation_days),parent.ends_at) if parent else start+timedelta(days=settings.formation_days), created_by=actor_id)
+    db.add(s); db.flush()
+    _audit(db, 'TRAINING_SPACE_CREATED', s, actor_id, {'kind': kind})
+    if owner_id is not None:
+        _enroll(db, actor_id, s, owner_id, 'learner')
+    return s
+
+
+def distribute_case(db, actor_id, group_id, learner_id, name):
+    parent, _ = participant(db, actor_id, group_id, 'trainer', lock=True)
+    _require(parent.kind == 'group' and parent.parent_group_id is None)
+    participant(db, learner_id, group_id, 'learner')
+    _require(db.scalar(select(TrainingSpace.id).where(TrainingSpace.parent_group_id == group_id, TrainingSpace.owner_id == learner_id)) is None)
+    s = _new_space(db, actor_id, _text(name, 150), 'individual', learner_id, parent=parent)
+    _enroll(db, actor_id, s, actor_id, 'trainer', distributed_self=True)
+    _audit(db, 'TRAINING_CASE_DISTRIBUTED', s, actor_id, {'parent_group_id': group_id})
+    return s
+
+
+def enroll(db, actor_id, space_id, user_id, kind):
+    _admin(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    _enroll(db, actor_id, s, user_id, kind)
+
+
+def revoke(db, actor_id, space_id, user_id):
+    _admin(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    m = db.get(TrainingMember, (space_id, user_id), populate_existing=True)
+    _require(m is not None and not m.revoked)
+    m.revoked = True
+    db.flush()
+    _audit(db, 'TRAINING_MEMBER_REVOKED', s, actor_id, {'user_id': user_id})
+
+
+def archive(db, actor_id, space_id):
+    _admin(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    _require(s.archived_at is None)
+    s.archived_at = now()
+    db.flush()
+    _audit(db, 'TRAINING_SPACE_ARCHIVED', s, actor_id)
+
+
+def participant(db, actor_id, space_id, kind=None, lock=False):
+    _require(enabled())
+    s = _space(db, space_id, lock=lock)
+    m = db.get(TrainingMember, (space_id, actor_id), populate_existing=True)
+    _require(_open(s) and m is not None and not m.revoked and (kind is None or m.kind == kind))
+    _require(bool(effective_roles(db, actor_id, s.company_id)))
+    return s, m
+
+
+def visible_spaces(db, actor_id):
+    if not enabled() or _identity(db, actor_id) is None:
+        return []
+    if is_platform_admin(db, actor_id):
+        return list(db.scalars(select(TrainingSpace).order_by(TrainingSpace.id)))
+    spaces = db.scalars(select(TrainingSpace).join(TrainingMember, TrainingMember.space_id == TrainingSpace.id).where(TrainingMember.user_id == actor_id, TrainingMember.revoked.is_(False))).all()
+    return [s for s in spaces if _open(s) and effective_roles(db, actor_id, s.company_id)]
+
+
+def add_task(db, actor_id, space_id, title, instructions):
+    s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
+    t = TrainingTask(space_id=s.id, title=_text(title, 150), instructions=_text(instructions, 8000), created_by=actor_id, created_at=now())
+    db.add(t); db.flush()
+    _audit(db, 'TRAINING_TASK_CREATED', s, actor_id, {'task_id': t.id})
+    return t
+
+
+def _task(db, s, task_id):
+    t = db.get(TrainingTask, task_id)
+    _require(t is not None and t.space_id == s.id)
+    return t
+
+
+def submit(db, actor_id, space_id, task_id, answer):
+    s, _ = participant(db, actor_id, space_id, 'learner', lock=True)
+    _task(db, s, task_id)
+    _require(db.get(TrainingSubmission, (task_id, actor_id)) is None)
+    sub = TrainingSubmission(task_id=task_id, user_id=actor_id, answer=_text(answer, 12000), submitted_at=now())
+    db.add(sub); db.flush()
+    _audit(db, 'TRAINING_TASK_SUBMITTED', s, actor_id, {'task_id': task_id})
+    return sub
+
+
+def review(db, actor_id, space_id, task_id, user_id, score, feedback):
+    s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
+    _task(db, s, task_id)
+    sub = db.get(TrainingSubmission, (task_id, user_id), populate_existing=True)
+    _require(sub is not None and sub.reviewed_at is None and isinstance(score, int) and 0 <= score <= 20)
+    sub.score = score; sub.feedback = _text(feedback, 8000); sub.reviewed_by = actor_id; sub.reviewed_at = now()
+    db.flush()
+    _audit(db, 'TRAINING_TASK_REVIEWED', s, actor_id, {'task_id': task_id, 'user_id': user_id})
+
+
+def task_view(db, actor_id, space_id):
+    s, m = participant(db, actor_id, space_id)
+    tasks = list(db.scalars(select(TrainingTask).where(TrainingTask.space_id == s.id).order_by(TrainingTask.id)))
+    stmt = select(TrainingSubmission).join(TrainingTask, TrainingTask.id == TrainingSubmission.task_id).where(TrainingTask.space_id == s.id)
+    if m.kind == 'learner':
+        stmt = stmt.where(TrainingSubmission.user_id == actor_id)
+    submissions = list(db.scalars(stmt.order_by(TrainingSubmission.task_id, TrainingSubmission.user_id)))
+    return s, m, tasks, submissions
+
+
+def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=None, space_name=None):
+    """Admin-only invitation into existing IAM. No public registration enabled."""
+    from app.models import AccountRequest, DEMANDE_KIND_FORMATION, DEMANDE_INVITATION_EMISE
+    from app.models.training import TrainingInvitation
+    from app.services import account_requests as iam, mail_content
+    from app.services.mailer import valid_email, queue_email
+    _admin(db, actor_id)
+    email = _text(email, 150).lower()
+    _require(valid_email(email))
+    first_name = _text(first_name, 80); last_name = _text(last_name, 80)
+    _require(kind in ('individual', 'learner', 'trainer'))
+    _require(1 <= settings.invitation_hours <= 24)
+    if kind == 'individual':
+        _require(space_id is None)
+        space_name = _text(space_name or '', 150)
+        company_name = space_name
+    else:
+        _require(space_id is not None and not space_name)
+        s = _space(db,space_id,lock=True)
+        _require(_open(s) and s.parent_group_id is None and (kind != 'learner' or s.kind == 'group'))
+        company_name = s.name
+        space_name = None
+    iam._verrou_email(db,email)
+    _require(not iam._compte_existant(db,email))
+    _require(db.scalar(select(AccountRequest.id).where(AccountRequest.email==email, AccountRequest.status==DEMANDE_INVITATION_EMISE,
+        AccountRequest.invitation_token_hash.is_not(None), AccountRequest.invitation_expires_at >= now()).limit(1)) is None)
+    token = iam.new_token()
+    request = AccountRequest(kind=DEMANDE_KIND_FORMATION,first_name=first_name,last_name=last_name,company_name=company_name,email=email,
+        motif='Invitation pédagogique administrative',consentement=False,status=DEMANDE_INVITATION_EMISE,
+        invitation_token_hash=iam.token_hash(token),invitation_expires_at=now()+timedelta(hours=settings.invitation_hours),
+        assigned_roles='[]',assigned_company_ids='[]',decided_by=actor_id,decided_at=now())
+    db.add(request); db.flush()
+    db.add(TrainingInvitation(request_id=request.id,kind=kind,space_id=space_id,space_name=space_name)); db.flush()
+    subject, text, html = mail_content.invitation(first_name,token,'Formateur' if kind=='trainer' else 'Stagiaire')
+    queue_email(db,to_email=email,subject=subject,body_text=text,body_html=html,kind='invitation',dedupe_key=f'invit-demande-{request.id}')
+    log_action(db,'TRAINING_INVITATION_ISSUED','AccountRequest',request.id,user_id=actor_id,payload={'kind':kind,'space_id':space_id})
+    # Plain token is not returned to the interface; existing transactional outbox delivers it.
+    return request
+
+
+def accept_invitation(db, request, invitation, password_hash):
+    """Called only by IAM after token lock, status and expiry checks."""
+    from app.models import DEMANDE_KIND_FORMATION, DEMANDE_INVITATION_EMISE
+    from app.services import account_requests as iam
+    _require(request.kind==DEMANDE_KIND_FORMATION and request.status==DEMANDE_INVITATION_EMISE and request.created_user_id is None)
+    _require(request.decided_by is not None and request.assigned_roles=='[]' and request.assigned_company_ids=='[]')
+    _admin(db,request.decided_by)
+    if invitation.kind=='individual':
+        _require(invitation.space_id is None and bool(invitation.space_name))
+    else:
+        _require(invitation.kind in ('learner','trainer') and invitation.space_id is not None and invitation.space_name is None)
+        s = _space(db,invitation.space_id,lock=True)
+        _require(_open(s) and s.parent_group_id is None and (invitation.kind!='learner' or s.kind=='group'))
+    iam._verrou_email(db,request.email)
+    _require(not iam._compte_existant(db,request.email))
+    user=User(email=request.email,full_name=f'{request.first_name} {request.last_name}'[:150],password_hash=password_hash,
+              is_superadmin=False,status='actif',email_verified_at=now(),created_via_request_id=request.id)
+    db.add(user); db.flush()
+    if invitation.kind=='individual':
+        s=create_space(db,request.decided_by,invitation.space_name,'individual',user.id)
+        invitation.space_id=s.id
+    else:
+        _enroll(db,request.decided_by,s,user.id,invitation.kind)
+    # Expiration is scoped to the space; no global privileges or legacy associations.
+    request.invitation_token_hash=None;request.created_user_id=user.id
+    db.flush()
+    _audit(db,'TRAINING_INVITATION_ACCEPTED',s,user.id,{'request_id':request.id})
+    return request,user
+
+
+def revoke_invitation(db,actor_id,request_id):
+    from app.models import AccountRequest, DEMANDE_INVITATION_EMISE, DEMANDE_EXPIREE
+    from app.models.training import TrainingInvitation
+    _admin(db,actor_id)
+    request=db.execute(select(AccountRequest).where(AccountRequest.id==request_id).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+    _require(request is not None and db.get(TrainingInvitation,request_id) is not None and request.status==DEMANDE_INVITATION_EMISE and request.created_user_id is None and request.invitation_token_hash is not None)
+    request.status=DEMANDE_EXPIREE;request.invitation_token_hash=None;request.updated_at=now()
+    db.flush()
+    log_action(db,'TRAINING_INVITATION_REVOKED','AccountRequest',request.id,user_id=actor_id)

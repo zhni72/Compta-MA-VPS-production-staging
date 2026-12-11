@@ -110,7 +110,10 @@ def _verifier_dossiers(db: Session, ids: list[int]) -> None:
     if not ids or (autorises is not None and not set(ids).issubset(autorises)):
         raise AccountFlowError("Dossiers non autorises pour le parcours public.")
     from app.models.workspace import Organization
+    from app.models.training import TrainingSpace
     for cid in ids:
+        if db.scalar(select(TrainingSpace.id).where(TrainingSpace.company_id == cid)) is not None:
+            raise AccountFlowError("Dossier pédagogique non attribuable par le parcours public.")
         company = db.get(Company, cid)
         if company is None or not company.is_active:
             raise AccountFlowError("Dossier inconnu ou inactif.")
@@ -343,6 +346,14 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
         _transition(demande, DEMANDE_EXPIREE)
         db.flush()
         raise AccountFlowError("Invitation expirée : contactez l'administrateur.")
+    from app.models.training import TrainingInvitation
+    training_invitation = db.get(TrainingInvitation, demande.id)
+    if training_invitation is not None:
+        from app.services import training
+        try:
+            return training.accept_invitation(db, demande, training_invitation, password_hash)
+        except training.TrainingDenied as exc:
+            raise AccountFlowError("Invitation pédagogique invalide ou périmée.") from exc
     _verifier_parcours(demande.kind)
     company_ids = [int(cid) for cid in json.loads(demande.assigned_company_ids or "[]")]
     _verifier_dossiers(db, company_ids)

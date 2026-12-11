@@ -42,6 +42,7 @@ from app.web import ecrans_lecture as web_lecture
 from app.web import mfa as web_mfa
 from app.web import demandes as web_demandes
 from app.web import workspaces as web_workspaces
+from app.web import training as web_training
 from app.web.deps import (
     MFA_PENDING_COOKIE,
     SESSION_COOKIE,
@@ -241,3 +242,4 @@ app.include_router(web_mfa.router, include_in_schema=False)
 # Demandes d'acces, invitations, recuperation (LAC-IAM-01).
 app.include_router(web_demandes.router, include_in_schema=False)
 app.include_router(web_workspaces.router, include_in_schema=False)
+app.include_router(web_training.router, include_in_schema=False)

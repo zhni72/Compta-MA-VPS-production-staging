@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app.models import Company, Role, User
+from app.models.training import TrainingSpace, TrainingMember
 from app.models.workspace import Organization, OrganizationMembership, CompanyRoleAssignment, PlatformAdminAssignment
 
 
@@ -38,19 +39,44 @@ def accessible_company_ids(db, user_id):
         query = query.join(CompanyRoleAssignment, (CompanyRoleAssignment.company_id == Company.id) & (CompanyRoleAssignment.organization_id == Company.organization_id)).join(
             OrganizationMembership, (OrganizationMembership.organization_id == CompanyRoleAssignment.organization_id) & (OrganizationMembership.user_id == CompanyRoleAssignment.user_id)).where(
             CompanyRoleAssignment.user_id == user_id, OrganizationMembership.is_active.is_(True))
-    return frozenset(db.execute(query.distinct()).scalars())
+    candidates = frozenset(db.execute(query.distinct()).scalars())
+    training_ids = set(db.execute(select(TrainingSpace.company_id).where(TrainingSpace.company_id.in_(candidates))).scalars())
+    return frozenset(cid for cid in candidates if cid not in training_ids or effective_roles(db, user_id, cid))
 
 
 def effective_roles(db, user_id, company_id):
     identity = _identity(db, user_id)
     if identity is None or not db.execute(_active_companies().where(Company.id == company_id)).scalar_one_or_none():
         return frozenset()
-    if identity.is_superadmin:
+    training = db.execute(select(TrainingSpace).where(TrainingSpace.company_id == company_id).execution_options(populate_existing=True)).scalar_one_or_none()
+    allowed = None
+    if training is not None:
+        from app.core.config import settings
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        member = db.get(TrainingMember, (training.id, user_id), populate_existing=True)
+        if (not (settings.is_demo or settings.environment == 'test') or training.archived_at is not None
+                or not training.starts_at <= now < training.ends_at or member is None or member.revoked):
+            return frozenset()
+        if member.kind == 'learner' and (training.kind == 'group' or training.owner_id == user_id):
+            allowed = {'COMPTABLE'}
+        elif member.kind == 'trainer':
+            allowed = {'LECTEUR'}
+        else:
+            return frozenset()
+        if training.parent_group_id is not None:
+            parent = db.get(TrainingSpace, training.parent_group_id, populate_existing=True)
+            if parent is None or parent.kind != 'group' or parent.parent_group_id is not None:
+                return frozenset()
+            # Access to a distributed individual case follows the parent cohort.
+            if not allowed.intersection(effective_roles(db, user_id, parent.company_id)):
+                return frozenset()
+    if identity.is_superadmin and training is None:
         return frozenset(db.execute(select(Role.code)).scalars())
-    return frozenset(db.execute(select(Role.code).join(CompanyRoleAssignment, CompanyRoleAssignment.role_id == Role.id).join(
+    roles = frozenset(db.execute(select(Role.code).join(CompanyRoleAssignment, CompanyRoleAssignment.role_id == Role.id).join(
         OrganizationMembership, (OrganizationMembership.organization_id == CompanyRoleAssignment.organization_id) & (OrganizationMembership.user_id == CompanyRoleAssignment.user_id)).join(
         Company, (Company.id == CompanyRoleAssignment.company_id) & (Company.organization_id == CompanyRoleAssignment.organization_id)).where(
         CompanyRoleAssignment.user_id == user_id, CompanyRoleAssignment.company_id == company_id, OrganizationMembership.is_active.is_(True))).scalars())
+    return roles if allowed is None else roles.intersection(allowed)
 
 
 def can_access(db, user_id, company_id, *required_roles):
@@ -62,6 +88,13 @@ def any_effective_roles(db, user_id):
 
 
 def grant_company_roles(db, user_id, company_id, codes):
+    """Ordinary provisioning cannot grant access to a pedagogical dossier."""
+    if db.execute(select(TrainingSpace.id).where(TrainingSpace.company_id == company_id)).scalar_one_or_none() is not None:
+        raise ValueError('Affectations pédagogiques réservées au service formation')
+    _grant_company_roles(db, user_id, company_id, codes)
+
+
+def _grant_company_roles(db, user_id, company_id, codes):
     """Internal provisioning, caller must authorize and audit the grant."""
     company = db.get(Company, company_id)
     if company is None or not company.is_active:

@@ -8,6 +8,7 @@ from app.models import Company, User, Role
 from app.models.workspace import Organization, OrganizationMembership, CompanyRoleAssignment, PlatformAdminAssignment
 from app.core.workspace_policy import is_platform_admin, _identity
 from app.core.audit import log_action
+from app.models.training import TrainingSpace
 
 class WorkspaceDenied(ValueError):
     pass
@@ -16,7 +17,7 @@ class WorkspaceDenied(ValueError):
 def managed_organizations(db, actor_id):
     if _identity(db, actor_id) is None:
         return []
-    stmt = select(Organization).where(Organization.is_active.is_(True))
+    stmt = select(Organization).where(Organization.is_active.is_(True), ~Organization.id.in_(select(TrainingSpace.organization_id)))
     if not is_platform_admin(db, actor_id):
         stmt = stmt.join(OrganizationMembership, OrganizationMembership.organization_id == Organization.id).where(
             OrganizationMembership.user_id == actor_id, OrganizationMembership.is_active.is_(True),

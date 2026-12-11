@@ -76,7 +76,14 @@ def is_privileged(user: User) -> bool:
     from app.services.workspace_admin import managed_organizations
     db = object_session(user)
     # Si un utilisateur détaché est rencontré, appliquer la politique MFA stricte.
-    return bool(db is None or user.is_superadmin or is_platform_admin(db, user.id)
+    from app.models.training import TrainingSpace, TrainingMember
+    from app.core.workspace_policy import effective_roles
+    trainer = False
+    if db is not None:
+        trainer = any(effective_roles(db, user.id, cid) for cid in db.scalars(
+            select(TrainingSpace.company_id).join(TrainingMember, TrainingMember.space_id == TrainingSpace.id).where(
+                TrainingMember.user_id == user.id, TrainingMember.kind == 'trainer', TrainingMember.revoked.is_(False))))
+    return bool(db is None or user.is_superadmin or is_platform_admin(db, user.id) or trainer
                 or managed_organizations(db, user.id)
                 or any_effective_roles(db, user.id).intersection(PRIVILEGED_ROLES))
 

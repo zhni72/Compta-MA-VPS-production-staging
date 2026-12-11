@@ -1,0 +1,73 @@
+"""WORKSPACE-02 : espaces d'exercice distincts des identités et des dossiers historiques."""
+from datetime import datetime
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, false
+from sqlalchemy.schema import conv
+from sqlalchemy.orm import Mapped, mapped_column
+from app.db.base import Base
+
+
+class TrainingSpace(Base):
+    __tablename__ = 'training_spaces'
+    __table_args__ = (
+        ForeignKeyConstraint(['company_id', 'organization_id'], ['companies.id', 'companies.organization_id'], name='fk_training_company_org'),
+        CheckConstraint("(kind = 'individual' AND owner_id IS NOT NULL) OR (kind = 'group' AND owner_id IS NULL)", name=conv('ck_training_space_kind')),
+        CheckConstraint('ends_at > starts_at', name=conv('ck_training_space_dates')),
+        CheckConstraint("parent_group_id IS NULL OR kind = 'individual'", name=conv('ck_training_parent_kind')),
+        UniqueConstraint('parent_group_id', 'owner_id', name='uq_training_group_owner'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(unique=True)
+    company_id: Mapped[int] = mapped_column(unique=True)
+    name: Mapped[str] = mapped_column(String(150))
+    kind: Mapped[str] = mapped_column(String(12))
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'))
+    parent_group_id: Mapped[int | None] = mapped_column(ForeignKey('training_spaces.id'))
+    starts_at: Mapped[datetime] = mapped_column(DateTime)
+    ends_at: Mapped[datetime] = mapped_column(DateTime)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_by: Mapped[int] = mapped_column(ForeignKey('users.id'))
+
+
+class TrainingMember(Base):
+    __tablename__ = 'training_members'
+    __table_args__ = (
+        CheckConstraint("kind IN ('learner', 'trainer')", name=conv('ck_training_member_kind')),
+        Index('ix_training_members_user', 'user_id'),
+    )
+    space_id: Mapped[int] = mapped_column(ForeignKey('training_spaces.id'), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class TrainingTask(Base):
+    __tablename__ = 'training_tasks'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    space_id: Mapped[int] = mapped_column(ForeignKey('training_spaces.id'), index=True)
+    title: Mapped[str] = mapped_column(String(150))
+    instructions: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(ForeignKey('users.id'))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class TrainingSubmission(Base):
+    __tablename__ = 'training_submissions'
+    __table_args__ = (CheckConstraint('score IS NULL OR (score >= 0 AND score <= 20)', name=conv('ck_training_score')),)
+    task_id: Mapped[int] = mapped_column(ForeignKey('training_tasks.id'), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    answer: Mapped[str] = mapped_column(Text)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime)
+    score: Mapped[int | None] = mapped_column()
+    feedback: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class TrainingInvitation(Base):
+    """Invitation administrative IAM : le dossier et le rôle ne viennent jamais du formulaire d'activation."""
+    __tablename__ = 'training_invitations'
+    __table_args__ = (CheckConstraint("(kind = 'individual' AND space_name IS NOT NULL) OR (kind IN ('learner', 'trainer') AND space_id IS NOT NULL AND space_name IS NULL)", name=conv('ck_training_invitation_scope')),)
+    request_id: Mapped[int] = mapped_column(ForeignKey('account_requests.id'), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    space_id: Mapped[int | None] = mapped_column(ForeignKey('training_spaces.id'))
+    space_name: Mapped[str | None] = mapped_column(String(150))

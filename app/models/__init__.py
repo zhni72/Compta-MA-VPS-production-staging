@@ -1,6 +1,7 @@
 """Import de tous les modeles (indispensable pour Alembic et Base.metadata)."""
 
 from app.db.base import Base
+from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission, TrainingInvitation
 from app.models.workspace import (Organization, OrganizationMembership, CompanyRoleAssignment, PlatformAdminAssignment, CompanyAccount)
 from app.models.account import CGNC_CLASSES, Account
 from app.models.activity import (
