@@ -146,6 +146,7 @@ from app.web.deps import (
     logout_user,
     render,
     set_mfa_pending_cookie,
+    safe_internal_destination,
 )
 
 router = APIRouter(tags=["interface"])
@@ -209,10 +210,7 @@ def selected_fiscal_year(db: Session, company: Company, year: int) -> FiscalYear
 # ---------------------------------------------------------------------------
 def destination_interne(next: str | None) -> str:
     """Garde-fou open-redirect : seules les destinations internes sont honorées."""
-    destination = next or "/"
-    if not destination.startswith("/") or destination.startswith("//"):
-        return "/"
-    return destination
+    return safe_internal_destination(next)
 
 
 @router.get("/connexion", response_class=HTMLResponse)
@@ -252,9 +250,10 @@ def page_connexion(
         )
         contexte["level"] = "warning"
     reponse = render(request, "login.html", **contexte)
-    if request.cookies.get(SESSION_COOKIE) and etat not in ("ok", "enroll"):
-        # Cookie refusé : purge navigateur systématique (coupe toute boucle).
-        reponse.delete_cookie(SESSION_COOKIE, path="/")
+    if etat not in ("ok", "enroll"):
+        # Repartir sans contexte comptable ni jeton MFA résiduel.
+        logout_user(reponse, db, request.cookies.get(SESSION_COOKIE))
+        clear_mfa_pending_cookie(reponse)
     return reponse
 
 
@@ -327,7 +326,7 @@ def connexion(
     destination = destination_interne(next)
     # MFA : second facteur avant toute session (cookie d'attente 5 min).
     if mfa_enrolled(db, user.id):
-        response = redirect_to("/mfa/verifier?next=" + destination, "", "info")
+        response = redirect_to("/mfa/verifier?" + urlencode({"next": destination}), "", "info")
         logout_user(response, db, request.cookies.get(SESSION_COOKIE))
         set_mfa_pending_cookie(response, create_mfa_pending_token(user))
         return response
@@ -367,7 +366,12 @@ def tableau_de_bord(
         # L'administration d'organisation ne confère aucun accès comptable.
         if managed_organizations(db, user.id):
             return RedirectResponse('/parametres/espaces', status_code=303)
-        raise
+        if not accessible_company_ids(db, user.id):
+            return render(request, "aucun_dossier.html", user=user, title="Mon espace", active="tableau-de-bord")
+        # A stale or foreign dossier cookie must never select another dossier silently.
+        response = RedirectResponse("/parametres/societe", status_code=303)
+        response.delete_cookie(COMPANY_COOKIE)
+        return response
     if company is None:
         if is_platform_admin(db, user.id):
             return RedirectResponse('/parametres/espaces', status_code=303)

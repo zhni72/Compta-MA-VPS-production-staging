@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Mon espace</h1>
+<div class="card"><div class="body"><p>Aucun dossier comptable accessible actuellement.</p>
+<p>Vous pouvez gérer la sécurité de votre compte ou consulter vos espaces de formation disponibles.</p>
+<a class="btn" href="/mon-compte">Mon profil</a>
+{% if is_demo %}<a class="btn" href="/formation">Mes formations</a>{% endif %}
+<a class="btn" href="/assistance">Assistance</a>
+</div></div>
+{% endblock %}

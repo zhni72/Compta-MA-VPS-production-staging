@@ -105,12 +105,12 @@ def test_http_confirmation_scope_and_expiry(db,people):
             assert 'FOR-' in c.get('/formation').text
             data={'target_id':a.id,'kind':'learner'}
             url=f'/formation/{s.id}/membres'
-            assert c.post(url,data=data,headers=hdr,follow_redirects=False).status_code==403
+            assert c.post(url,data=data,headers=hdr,follow_redirects=False).status_code==303
+            assert c.post(url,data={'target_id':trainer.id,'kind':'trainer'},headers=hdr,follow_redirects=False).status_code==403
             proof={'reauth_password':password,'reauth_code':totp.code_at(factor,totp.current_counter())}
             assert c.post('/formation/confirmation',data=proof,follow_redirects=False).status_code==403
             assert c.post('/formation/confirmation',data=proof,headers=hdr,follow_redirects=False).status_code==303
             assert c.post('/formation/confirmation',data=proof,headers=hdr,follow_redirects=False).status_code==403
-            assert c.post(url,data=data,headers=hdr,follow_redirects=False).status_code==303
             assert c.post(url,data={'target_id':trainer.id,'kind':'trainer'},headers=hdr,follow_redirects=False).status_code==303
             assert c.post(f'/formation/{s.id}/activer',headers=hdr,follow_redirects=False).status_code==303
             assert effective_roles(db,a.id,s.company_id)=={'COMPTABLE'}
@@ -118,10 +118,11 @@ def test_http_confirmation_scope_and_expiry(db,people):
             # A second session of the same administrator cannot borrow the grant.
             another=create_session(db,admin,mfa_passed=True); hdr2={'X-CSRF-Token':csrf_token_for_jti(decode_token(another)['jti'])}
             c.cookies.set('compta_session',another)
-            assert c.post(url,data={'target_id':b.id,'kind':'learner'},headers=hdr2,follow_redirects=False).status_code==403
+            assert c.post(url,data={'target_id':b.id,'kind':'trainer'},headers=hdr2,follow_redirects=False).status_code==403
             c.cookies.set('compta_session',token)
             db.get(TrainingAdminGrant,jti).expires_at=tr.now()-timedelta(seconds=1); db.commit()
-            assert c.post(url,data={'target_id':b.id,'kind':'learner'},headers=hdr,follow_redirects=False).status_code==403
+            assert c.post(url,data={'target_id':b.id,'kind':'trainer'},headers=hdr,follow_redirects=False).status_code==403
+            assert c.post(url,data={'target_id':b.id,'kind':'learner'},headers=hdr,follow_redirects=False).status_code==303
             assert c.post(f'/formation/{s.id}/contenu',data={'description':'Ordinaire','objectives':'Apprendre'},headers=hdr,follow_redirects=False).status_code==303
 
     finally:app.dependency_overrides.clear()

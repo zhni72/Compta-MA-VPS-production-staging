@@ -55,7 +55,8 @@ from app.web.deps import (
     SESSION_COOKIE,
     clear_mfa_pending_cookie,
     get_enrollment_user,
-    get_web_company,
+    get_personal_company,
+    safe_internal_destination,
     get_web_user,
     login_user,
     render,
@@ -80,9 +81,7 @@ def _rediriger(path: str, msg: str = "", level: str = "success") -> RedirectResp
 
 
 def _destination_sure(next: str | None) -> str:
-    if next and next.startswith("/") and not next.startswith("//"):
-        return next
-    return "/"
+    return safe_internal_destination(next)
 
 
 def _sans_cache(reponse: HTMLResponse) -> HTMLResponse:
@@ -103,9 +102,9 @@ def _sans_cache(reponse: HTMLResponse) -> HTMLResponse:
 def page_enrolement(
     request: Request,
     user: User = Depends(get_enrollment_user),
-    company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    company = None  # identity-only: do not resolve any dossier before MFA
     enrolement = db.get(UserTotp, user.id)
     if enrolement is not None and enrolement.enabled:
         return render(
@@ -307,7 +306,12 @@ def _utilisateur_attente(request: Request, db: Session) -> User | None:
     except SessionRefused:
         return None
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    if user is None:
+        return None
+    from app.services.sessions import check_account_usable
+    try:
+        check_account_usable(user)
+    except SessionRefused:
         return None
     return user
 
@@ -437,7 +441,7 @@ def page_assistance(request: Request) -> HTMLResponse:
 def page_mon_compte(
     request: Request,
     user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
+    company: Company | None = Depends(get_personal_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     """Profil personnel : uniquement l'identité de la session authentifiée."""
@@ -452,7 +456,7 @@ def page_mon_compte(
 def page_sessions(
     request: Request,
     user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
+    company: Company | None = Depends(get_personal_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     sessions = list_active_sessions(db, user.id)
@@ -462,10 +466,10 @@ def page_sessions(
         from app.core.security import decode_token_unverified
 
         courant = (decode_token_unverified(jeton) or {}).get("jti")
-    return render(
+    return _sans_cache(render(
         request, "sessions.html", user=user, company=company,
         title="Mes sessions", active="", sessions=sessions, courant=courant,
-    )
+    ))
 
 
 @router.post("/sessions/{jti}/revoquer")

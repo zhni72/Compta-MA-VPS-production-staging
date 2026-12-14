@@ -50,6 +50,7 @@ from app.web.deps import (
     MustEnroll,
     NotAuthenticated,
     NotAuthorized,
+    TrainingConfirmationRequired,
     docs_enabled,
     is_safe_origin,
     render,
@@ -123,12 +124,10 @@ async def _securite_publique(request: Request, call_next):
     #    session : contrôle Origin uniquement, sans preuve exigible).
     if request.method in _UNSAFE_METHODS and not path.startswith("/api/"):
         if not is_safe_origin(request):
-            return HTMLResponse("Origine de la requête refusée (CSRF).", status_code=403)
+            return _error_403(request, "Origine de la requête refusée. Revenez à votre session et réessayez.")
         if request.cookies.get(SESSION_COOKIE) or request.cookies.get(MFA_PENDING_COOKIE):
             if path not in _CSRF_SANS_SESSION and not await valid_csrf(request):
-                return HTMLResponse(
-                    "Jeton CSRF manquant ou invalide.", status_code=403
-                )
+                return _error_403(request, "La preuve de sécurité du formulaire est manquante ou expirée. Actualisez la page.")
     response = await call_next(request)
     # 3) En-têtes de sécurité (OWASP Secure Headers ; HSTS posé par Nginx en HTTPS).
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -156,21 +155,24 @@ async def _rediriger_vers_enrolement(
     return RedirectResponse("/mfa/enroler", status_code=303)
 
 
+def _error_403(request: Request, message: str) -> HTMLResponse:
+    response = render(request, "erreur.html", title="Accès refusé", code=403, message=message)
+    response.status_code = 403
+    response.headers["Cache-Control"] = "no-store, private"
+    # Also applied to early CSRF refusals that return before the main middleware footer.
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Content-Security-Policy"] = _CSP
+    return response
+
+
 @app.exception_handler(NotAuthorized)
 async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
-    """Role insuffisant pour l'operation demandee (refus HTTP 403 explicite)."""
-    reponse = render(
-        request,
-        "erreur.html",
-        title="Accès refusé",
-        code=403,
-        message=(
-            "Votre rôle ne permet pas cette opération. Contactez l'administrateur "
-            "du dossier pour obtenir les droits nécessaires."
-        ),
-    )
-    reponse.status_code = 403
-    return reponse
+    if isinstance(exc, TrainingConfirmationRequired):
+        return _error_403(request, "Confirmation administrative requise ou expirée. Revenez à Formation pour confirmer votre identité.")
+    return _error_403(request, "Votre rôle ne permet pas cette opération ou les conditions d’accès ne sont plus remplies.")
 
 
 @app.get("/api", tags=["systeme"], summary="Informations techniques sur l'application")

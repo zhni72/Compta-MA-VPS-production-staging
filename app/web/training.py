@@ -8,9 +8,13 @@ from app.db.session import get_db
 from app.models import User, AccountRequest, UserSession, UserTotp, FiscalYear
 from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant
 from app.services import training as tr
-from app.web.deps import get_web_user, render, NotAuthorized, SESSION_COOKIE
+from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE
 from app.core.security import decode_token
 from datetime import timedelta
+from urllib.parse import urlencode
+import logging
+
+logger = logging.getLogger("lacompta.training")
 from app.web.workspaces import _reauth
 
 router = APIRouter(tags=['formation'])
@@ -43,17 +47,25 @@ def _recent(db, request, user):
     return grant is not None and moment < grant.expires_at <= moment + timedelta(minutes=5)
 
 
-def _sensitive(db, request, user):
+def _ordinary(db, request, user):
     _admin(db, user)
+    _session(db, request, user)
+
+
+def _sensitive(db, request, user):
+    _ordinary(db, request, user)
     if not _recent(db, request, user):
-        raise NotAuthorized()
+        raise TrainingConfirmationRequired()
 
 
 @router.post('/formation/confirmation')
 def confirm(request: Request, reauth_password: str=Form(...), reauth_code: str=Form(...), user: User=Depends(get_web_user), db: Session=Depends(get_db)):
     _admin(db, user)
     _session(db, request, user)
-    _reauth(db, user, reauth_password, reauth_code)
+    try:
+        _reauth(db, user, reauth_password, reauth_code)
+    except NotAuthorized as exc:
+        raise TrainingConfirmationRequired() from exc
     db.flush()  # Persist the consumed TOTP counter before refreshing the factor.
     row = _session(db, request, user)
     grant = db.get(TrainingAdminGrant, row.jti)
@@ -68,9 +80,48 @@ def confirm(request: Request, reauth_password: str=Form(...), reauth_code: str=F
     return RedirectResponse('/formation', status_code=303)
 
 
-def _mutate(db, call, destination):
+def _notification(db, email, name, detail, key):
+    from app.services.mail_content import changement_sensible
+    from app.services.mailer import queue_email
+    from app.models import EmailOutbox
+    subject, text, html = changement_sensible(name, detail)
+    row = queue_email(db, to_email=email, subject=subject, body_text=text,
+                      body_html=html, kind='training_security', dedupe_key=key)
+    if row is None:
+        row = db.scalar(select(EmailOutbox).where(EmailOutbox.dedupe_key == key))
+    if row is None:
+        raise RuntimeError('notification_not_queued')
+    return row.id
+
+
+def _revocation_notice(db, space_id, target_id):
+    user = db.get(User,target_id)
+    return [(user.email,user.full_name, f'Votre accès à la formation FOR-{space_id:06d} a été révoqué. Vos autres accès restent soumis à leurs propres autorisations.', f'tr-revoke-{space_id}-{target_id}')]
+
+
+def _archive_notices(db,space_id):
+    return [(u.email,u.full_name,f'La formation FOR-{space_id:06d} est archivée. Les accès à cette formation sont fermés.',f'tr-archive-{space_id}-{u.id}')
+            for u in db.scalars(select(User).join(TrainingMember,TrainingMember.user_id==User.id).where(TrainingMember.space_id==space_id,TrainingMember.revoked.is_(False)))]
+
+
+def _invitation_notice(db, request_id):
+    req=db.get(AccountRequest,request_id)
+    return [(req.email,req.first_name,'Votre invitation pédagogique a été révoquée. Le lien d’activation ne peut plus être utilisé.',f'tr-inv-revoke-{request_id}')]
+
+
+def _mutate(db, call, destination, success, notice=None):
+    ids=[]; failed=False
     try:
         call()
+        if notice is not None:
+            for email,name,detail,key in notice():
+                try:
+                    with db.begin_nested():
+                        nid = _notification(db,email,name,detail,key)
+                    ids.append(nid)
+                except Exception as exc:
+                    failed=True
+                    logger.warning('training.notification queue failed: %s',type(exc).__name__)
         db.commit()
     except tr.TrainingDenied as exc:
         db.rollback()
@@ -78,7 +129,27 @@ def _mutate(db, call, destination):
     except Exception:
         db.rollback()
         raise
-    return RedirectResponse(destination, status_code=303)
+    level='success'
+    if ids:
+        # Never confuse SMTP acceptance with proof of delivery. The outbox is durable.
+        from app.services.mailer import flush_outbox
+        from app.models import EmailOutbox, OUTBOX_SENT, OUTBOX_FAILED
+        try:
+            flush_outbox(db,limit=5)
+            states=[db.get(EmailOutbox,i,populate_existing=True).status for i in ids]
+            if all(x==OUTBOX_SENT for x in states):
+                success+=' Notification traitée par le transport de messagerie.'
+            elif OUTBOX_FAILED in states:
+                level='warning'; success+=' Au moins une notification a échoué.'
+            else:
+                success+=' Notification en file d’attente.'
+        except Exception as exc:
+            db.rollback()
+            logger.warning('training.notification dispatch deferred: %s',type(exc).__name__)
+            level='warning';success+=' Notification enregistrée ; expédition non confirmée.'
+    if failed:
+        level='warning';success+=' Certaines notifications n’ont pas pu être mises en file.'
+    return RedirectResponse(destination+'?'+urlencode({'msg':success,'level':level}), status_code=303)
 
 
 @router.get('/formation', response_class=HTMLResponse)
@@ -110,8 +181,8 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
 
 @router.post('/formation/espaces')
 def create(request: Request, name: str=Form(...),kind: str=Form(...),owner_id: str=Form(""), trainer_id: str=Form(""), starts_on: str=Form(""),ends_on: str=Form(""),days: int|None=Form(None),years: list[int]=Form(default=[2025,2026]),max_learners:int|None=Form(None),description:str=Form(""),objectives:str=Form(""),draft:bool=Form(False),model:str=Form("blank"),user: User=Depends(get_web_user),db: Session=Depends(get_db)):
-    _admin(db,user)
-    if owner_id or trainer_id:
+    _ordinary(db,request,user)
+    if trainer_id:
         _sensitive(db,request,user)
     for value in (owner_id,trainer_id):
         if value and (not value.isascii() or not value.isdecimal() or len(value)>10):
@@ -121,37 +192,41 @@ def create(request: Request, name: str=Form(...),kind: str=Form(...),owner_id: s
     def provision():
         options=tr.parameters(starts_on=starts_on,ends_on=ends_on,days=days,years=years,max_learners=max_learners,description=description,objectives=objectives,draft=draft)
         return tr.create_space(db,user.id,name,kind,int(owner_id) if owner_id else None,trainer_id=int(trainer_id) if trainer_id else None,options=options)
-    return _mutate(db,provision,'/formation')
+    return _mutate(db,provision,'/formation','Espace pédagogique créé.')
 
 
 @router.post('/formation/{space_id}/activer')
 def activate(space_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.activate(db,user.id,space_id),'/formation')
+    _ordinary(db,request,user)
+    return _mutate(db,lambda:tr.activate(db,user.id,space_id),'/formation','Formation activée.')
 
 
 @router.post('/formation/{space_id}/contenu')
-def update_content(space_id:int,description:str=Form(""),objectives:str=Form(""),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _admin(db,user)
-    return _mutate(db,lambda:tr.update_content(db,user.id,space_id,description,objectives),'/formation')
+def update_content(space_id:int,request:Request,description:str=Form(""),objectives:str=Form(""),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    _ordinary(db,request,user)
+    return _mutate(db,lambda:tr.update_content(db,user.id,space_id,description,objectives),'/formation','Paramètres pédagogiques enregistrés.')
 
 
 @router.post('/formation/{space_id}/membres')
 def enroll(request:Request,space_id:int,target_id:int=Form(...),kind:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,target_id,kind),'/formation')
+    _ordinary(db,request,user)
+    if kind == 'trainer':
+        _sensitive(db,request,user)
+    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,target_id,kind),'/formation','Participant affecté.')
 
 
 @router.post('/formation/{space_id}/membres/{target_id}/revoquer')
 def revoke(request:Request,space_id:int,target_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.revoke(db,user.id,space_id,target_id),'/formation')
+    _ordinary(db,request,user)
+    return _mutate(db,lambda:tr.revoke(db,user.id,space_id,target_id),'/formation',
+                   'Accès pédagogique révoqué.', notice=lambda: _revocation_notice(db,space_id,target_id))
 
 
 @router.post('/formation/{space_id}/archiver')
 def archive(request:Request,space_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
     _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.archive(db,user.id,space_id),'/formation')
+    return _mutate(db,lambda:tr.archive(db,user.id,space_id),'/formation',
+                   'Formation archivée sans suppression.', notice=lambda: _archive_notices(db,space_id))
 
 
 @router.get('/formation/{space_id}', response_class=HTMLResponse)
@@ -176,31 +251,33 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
 
 @router.post('/formation/{space_id}/devoirs')
 def task(space_id:int,title:str=Form(...),instructions:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.add_task(db,user.id,space_id,title,instructions),f'/formation/{space_id}')
+    return _mutate(db,lambda:tr.add_task(db,user.id,space_id,title,instructions),f'/formation/{space_id}','Devoir publié.')
 
 
 @router.post('/formation/{space_id}/devoirs/{task_id}/remise')
 def submit(space_id:int,task_id:int,answer:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.submit(db,user.id,space_id,task_id,answer),f'/formation/{space_id}')
+    return _mutate(db,lambda:tr.submit(db,user.id,space_id,task_id,answer),f'/formation/{space_id}','Devoir remis.')
 
 
 @router.post('/formation/{space_id}/devoirs/{task_id}/remises/{target_id}/evaluation')
 def review(space_id:int,task_id:int,target_id:int,score:int=Form(...),feedback:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.review(db,user.id,space_id,task_id,target_id,score,feedback),f'/formation/{space_id}')
+    return _mutate(db,lambda:tr.review(db,user.id,space_id,task_id,target_id,score,feedback),f'/formation/{space_id}','Évaluation enregistrée.')
 
 
 @router.post('/formation/{space_id}/dossiers-individuels')
 def distribute(space_id:int,learner_id:int=Form(...),name:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.distribute_case(db,user.id,space_id,learner_id,name),'/formation')
+    return _mutate(db,lambda:tr.distribute_case(db,user.id,space_id,learner_id,name),'/formation','Dossier individuel créé.')
 
 
 @router.post('/formation/invitations')
 def invite(request:Request,email:str=Form(...),first_name:str=Form(...),last_name:str=Form(...),kind:str=Form(...),space_id:str=Form(""),space_name:str=Form(""),starts_on:str=Form(""),ends_on:str=Form(""),days:int|None=Form(None),years:list[int]=Form(default=[2025,2026]),description:str=Form(""),objectives:str=Form(""),draft:bool=Form(False),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _sensitive(db,request,user)
+    _ordinary(db,request,user)
+    if kind == 'trainer':
+        _sensitive(db,request,user)
     if space_id and (not space_id.isascii() or not space_id.isdecimal() or len(space_id)>10):
         raise NotAuthorized()
     options=dict(starts_on=starts_on,ends_on=ends_on,days=days,years=years,description=description,objectives=objectives,draft=draft) if kind=="individual" else None
-    response=_mutate(db,lambda:tr.issue_invitation(db,user.id,email,first_name,last_name,kind,int(space_id) if space_id else None,space_name or None,individual_options=options),'/formation')
+    response=_mutate(db,lambda:tr.issue_invitation(db,user.id,email,first_name,last_name,kind,int(space_id) if space_id else None,space_name or None,individual_options=options),'/formation','Invitation enregistrée ; notification mise en file.')
     from app.web.demandes import _chasse_postale
     _chasse_postale(db)
     return response
@@ -208,5 +285,6 @@ def invite(request:Request,email:str=Form(...),first_name:str=Form(...),last_nam
 
 @router.post('/formation/invitations/{request_id}/revoquer')
 def revoke_invitation(request:Request,request_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.revoke_invitation(db,user.id,request_id),'/formation')
+    _ordinary(db,request,user)
+    return _mutate(db,lambda:tr.revoke_invitation(db,user.id,request_id),'/formation',
+                   'Invitation révoquée.', notice=lambda: _invitation_notice(db,request_id))

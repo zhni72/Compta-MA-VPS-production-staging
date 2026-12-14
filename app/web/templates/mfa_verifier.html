@@ -29,6 +29,7 @@
         </div>
         <button type="submit" class="btn btn-primary">Vérifier</button>
       </form>
+      <form method="post" action="/deconnexion"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Annuler et changer de compte</button></form>
       <p style="margin-top:12px"><a href="/assistance">Vous ne pouvez pas accéder à votre application d’authentification ?</a></p>
     </div>
     <footer>Session d'authentification limitée à 5 minutes.</footer>

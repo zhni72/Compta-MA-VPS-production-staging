@@ -133,6 +133,10 @@ class NotAuthorized(Exception):
     """Levee lorsqu'un utilisateur n'a pas le role requis."""
 
 
+class TrainingConfirmationRequired(NotAuthorized):
+    """An elevated pedagogical action needs recent confirmation."""
+
+
 class MustEnroll(Exception):
     """Levee lorsqu'un privilégié doit enrôler son second facteur (MFA)."""
 
@@ -175,13 +179,11 @@ def clear_mfa_pending_cookie(response: HTMLResponse) -> None:
 def logout_user(response: HTMLResponse, db: Session, token: str | None = None) -> None:
     """Ferme la session web : cookie supprimé + session révoquée en base."""
     if token:
-        try:
-            payload = decode_token_unverified(token)
-            if payload and payload.get("jti"):
-                revoke_session(db, str(payload["jti"]), "logout")
-        except Exception:  # noqa: BLE001 - la suppression du cookie reste prioritaire
-            pass
+        payload = decode_token_unverified(token)  # signature verified, even for expired JWT
+        if payload and payload.get("jti"):
+            revoke_session(db, str(payload["jti"]), "logout")
     response.delete_cookie(SESSION_COOKIE)
+    response.delete_cookie(COMPANY_COOKIE)
 
 
 def get_web_user(request: Request, db: Session = Depends(get_db)) -> User:
@@ -287,6 +289,28 @@ def get_web_company(
     if is_platform_admin(db, user.id):
         return None
     raise NotAuthorized()
+
+
+def get_personal_company(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_web_user),
+) -> Company | None:
+    """Optional display context ONLY for identity pages; never grants dossier access."""
+    try:
+        return get_web_company(request, db, user)
+    except NotAuthorized:
+        return None
+
+
+def safe_internal_destination(value: str | None) -> str:
+    from urllib.parse import unquote
+    target = value or "/"
+    decoded = unquote(target)
+    if (not target.startswith("/") or decoded.startswith("//")
+            or "\\" in decoded or any(ord(c) < 32 or ord(c) == 127 for c in decoded)):
+        return "/"
+    return target
 
 
 def docs_enabled() -> bool:

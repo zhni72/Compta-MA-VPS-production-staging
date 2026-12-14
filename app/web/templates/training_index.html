@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% macro confirmation_notice() %}
-{% if not confirmed %}<p>Confirmation administrative requise : utilisez le formulaire de confirmation en haut de page.</p>{% endif %}
+{% if not confirmed %}<p>Pour attribuer un accès formateur ou archiver une formation, confirmez votre identité en haut de page.</p>{% endif %}
 {% endmacro %}
 {% macro parameters() %}
 <label>Date de début (UTC, vide = immédiate) <input type="date" name="starts_on"></label>
@@ -16,11 +16,11 @@
 {% if platform %}
 <section class="card"><h2>Confirmation administrative</h2>
 {% if confirmed %}<p>Confirmation valide pour les opérations sensibles de formation (5 minutes maximum).</p>{% else %}
-<p>La confirmation n'est requise que pour les attributions de droits, invitations, révocations, activation et archivage.</p>
+<details><summary>Confirmer uniquement une opération sensible</summary><p>La confirmation supplémentaire est réservée à l’attribution d’un accès formateur et à l’archivage. Les actions ordinaires utilisent votre session MFA.</p>
 <form method="post" action="/formation/confirmation"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 <label>Mot de passe de votre compte <input type="password" name="reauth_password" autocomplete="current-password" required></label>
 <label>Code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" required></label>
-<button class="btn" type="submit">Confirmer pour 5 minutes</button></form>{% endif %}</section>
+<button class="btn" type="submit">Confirmer pour 5 minutes</button></form></details>{% endif %}</section>
 <section class="card"><h2>Créer un espace pédagogique</h2>
 <form method="post" action="/formation/espaces">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -31,7 +31,7 @@
 {{ parameters() }}
 <label>Capacité maximale (collectif uniquement, facultative) <input type="number" name="max_learners" min="1" max="500"></label>
 <label>Modèle de dossier <select name="model"><option value="blank">Vierge — journaux standards</option></select></label>
-<p>Un groupe sans affectation initiale peut être créé avec votre session actuelle. L'attribution d'un stagiaire ou formateur exige une confirmation récente.</p>
+<p>La création et l’affectation d’un stagiaire utilisent votre session actuelle. L’attribution d’un formateur exige une confirmation récente.</p>
 <button class="btn" type="submit">Créer l'espace</button>
 </form></section>
 <section class="card"><h2>Inviter une nouvelle identité</h2><p>Invitation privée, valable 24 h au maximum. Les inscriptions publiques restent fermées.</p>
@@ -44,12 +44,12 @@
 <label>Espace existant (collectif ou formateur) <select name="space_id"><option value="">— Aucun —</option>{% for s in spaces if not s.archived_at and now < s.ends_at and not s.parent_group_id %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select></label>
 <label>Nom du nouveau dossier (individuel seulement) <input name="space_name" maxlength="150"></label>
 <details><summary>Paramètres du nouveau dossier individuel uniquement</summary>{{ parameters() }}<p>Pour les invitations dans un espace existant, ses paramètres restent inchangés.</p></details>
-{{ confirmation_notice() }}<button class="btn" type="submit" {% if not confirmed %}disabled{% endif %}>Envoyer l'invitation sécurisée</button>
+{{ confirmation_notice() }}<button class="btn" type="submit" >Envoyer l'invitation sécurisée</button>
 </form></section>
 <section class="card"><h2>Invitations pédagogiques récentes</h2>
 {% for req,inv in invitations %}<p>{{ req.first_name }} {{ req.last_name }} — {{ req.email }} · {{ 'Activée' if req.created_user_id else ('En attente' if req.invitation_token_hash and req.invitation_expires_at and now <= req.invitation_expires_at else 'Expirée ou révoquée') }}</p>
 {% if req.invitation_token_hash and not req.created_user_id and req.invitation_expires_at and now <= req.invitation_expires_at %}<details><summary>Révoquer l'invitation</summary><form method="post" action="/formation/invitations/{{ req.id }}/revoquer">
-<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ confirmation_notice() }}<button class="btn" type="submit" {% if not confirmed %}disabled{% endif %}>Révoquer</button></form></details>{% endif %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Révoquer</button></form></details>{% endif %}
 {% else %}<p>Aucune invitation.</p>{% endfor %}</section>
 {% endif %}
 {% for s in spaces %}
@@ -59,16 +59,16 @@
 <p>Stagiaires actifs : {{ members.get(s.id,[]) | selectattr('0.kind','equalto','learner') | rejectattr('0.revoked') | list | length }}{% if s.max_learners %} / {{ s.max_learners }}{% endif %}</p>
 <p>{{ s.description }}</p><p>{{ s.objectives }}</p>
 {% if not s.archived_at and now < s.ends_at %}<details><summary>Modifier la description et les objectifs</summary><form method="post" action="/formation/{{ s.id }}/contenu"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Description <textarea name="description" maxlength="4000">{{ s.description }}</textarea></label><label>Objectifs <textarea name="objectives" maxlength="4000">{{ s.objectives }}</textarea></label><button class="btn">Enregistrer</button></form></details>{% endif %}
-{% if s.draft and not s.archived_at and now < s.ends_at %}<form method="post" action="/formation/{{ s.id }}/activer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ confirmation_notice() }}<button class="btn" {% if not confirmed %}disabled{% endif %}>Activer l'espace</button></form>{% endif %}
+{% if s.draft and not s.archived_at and now < s.ends_at %}<form method="post" action="/formation/{{ s.id }}/activer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Activer l'espace</button></form>{% endif %}
 {% for m,name in members.get(s.id,[]) %}<p>{{ name }} — {{ 'Formateur responsable' if m.kind=='trainer' and s.responsible_trainer_id==m.user_id else ('Formateur' if m.kind=='trainer' else 'Stagiaire') }}{% if m.revoked %} (révoqué){% endif %}</p>
 {% if not m.revoked and not s.archived_at and now < s.ends_at %}<details><summary>Révoquer l'accès</summary><form method="post" action="/formation/{{ s.id }}/membres/{{ m.user_id }}/revoquer">
-<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ confirmation_notice() }}<button class="btn" type="submit" {% if not confirmed %}disabled{% endif %}>Révoquer</button></form></details>{% endif %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Révoquer</button></form></details>{% endif %}
 {% endfor %}
 {% if not s.archived_at and now < s.ends_at %}<details><summary>Affecter un participant</summary><form method="post" action="/formation/{{ s.id }}/membres">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 <label>Identité <select name="target_id" required>{% for u in users %}<option value="{{ u.id }}">{{ u.full_name }} ({{ u.email }})</option>{% endfor %}</select></label>
 <label>Fonction <select name="kind">{% if s.kind=='group' %}<option value="learner">Stagiaire</option>{% endif %}<option value="trainer">Formateur</option></select></label>
-{{ confirmation_notice() }}<button class="btn" type="submit" {% if not confirmed %}disabled{% endif %}>Affecter</button></form></details>{% endif %}
+{{ confirmation_notice() }}<button class="btn" type="submit" >Affecter</button></form></details>{% endif %}
 {% if not s.archived_at %}<details><summary>Archiver l'espace (sans suppression)</summary><form method="post" action="/formation/{{ s.id }}/archiver">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ confirmation_notice() }}<button class="btn" type="submit" {% if not confirmed %}disabled{% endif %}>Archiver</button></form></details>{% endif %}
 {% else %}<a class="btn" href="/formation/{{ s.id }}">Ouvrir mon espace</a>{% endif %}</section>
