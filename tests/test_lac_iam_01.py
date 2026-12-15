@@ -463,7 +463,9 @@ class TestMfaApi:
 # ---------------------------------------------------------------------------
 class TestCsrf:
     def test_post_sans_preuve_refuse(self, client, db: Session, ctx: dict):
+        from app.models import ThirdParty
         _connecter(client)
+        before = db.query(ThirdParty).count()
         reponse = client.request(
             "POST", "/tiers/nouveau",
             data={"code": "CLT-X", "name": "X", "kind": "client"},
@@ -471,6 +473,8 @@ class TestCsrf:
         )
         assert reponse.status_code == 403
         assert "CSRF" in reponse.text
+        db.expire_all()
+        assert db.query(ThirdParty).count() == before
 
     def test_post_preuve_fausse_refusee(self, client, db: Session, ctx: dict):
         _connecter(client)
@@ -955,7 +959,16 @@ class TestIsolationExposition:
         client.post("/connexion", data={"email": "sansaffect@test.ma",
                                         "password": "phrase de passe dossier isole ici",
                                         "next": "/"})
-        assert client.get("/", follow_redirects=False).status_code == 403
+        # WORKSPACE-04 : l’identité reste accessible sans aucun accès métier.
+        page = client.get("/", follow_redirects=False)
+        assert page.status_code == 200
+        assert "Mon espace" in page.text
+        assert "Aucun dossier comptable accessible" in page.text
+        assert 'id="personal-menu"' in page.text
+        assert 'href="/etats/balance"' not in page.text
+        assert ctx["company"].name not in page.text
+        for path in ("/tiers", "/etats/balance", "/parametres/espaces"):
+            assert client.get(path, follow_redirects=False).status_code == 403
         jeton = self._jeton(client, "sansaffect@test.ma",
                             "phrase de passe dossier isole ici")
         reponse = client.get("/api/invoices",

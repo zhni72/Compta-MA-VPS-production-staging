@@ -10,6 +10,7 @@ from app.core.workspace_policy import _identity, _grant_company_roles, effective
 from app.db.seed import create_company, get_or_create_fiscal_year
 from app.models import Company, User, PlatformAdminAssignment, FiscalYear
 from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission
+from app.models.workspace import Organization
 
 
 class TrainingDenied(ValueError):
@@ -78,7 +79,72 @@ def parameters(*, starts_on="", ends_on="", days=None, years=(2025, 2026), max_l
     return dict(start=start, end=end, years=sorted(set(years)), max_learners=max_learners, description=description.strip(), objectives=objectives.strip(), draft=draft)
 
 
+ENREGISTRE_LABELS = {"brouillon": "Brouillon", "publie": "Publié", "archive": "Archivé"}
+OPERATIONNEL_LABELS = {"non_ouvert": "Non ouvert (brouillon)", "planifie": "Planifié",
+                       "ouvert": "Ouvert", "termine": "Terminé", "archive": "Archivé",
+                       "indisponible": "Dossier ou organisation indisponible",
+                       "parent_indisponible": "Groupe parent indisponible",
+                       "ferme": "Formation indisponible dans cet environnement"}
+DROIT_LABELS = {"aucun": "Aucun accès", "revoque": "Accès révoqué",
+                "suspendu": "Accès suspendu (conditions non remplies)",
+                "formateur": "Accès formateur actif", "stagiaire": "Accès stagiaire actif"}
+
+
+def _operationnel(db, space, moment):
+    """Etat opérationnel de l'espace, sans confondre les droits individuels."""
+    if space.archived_at is not None:
+        return "archive"
+    if moment >= space.ends_at:
+        return "termine"
+    if space.draft:
+        return "non_ouvert"
+    if moment < space.starts_at:
+        return "planifie"
+    if not enabled():
+        return "ferme"
+    company = db.get(Company, space.company_id)
+    org = db.get(Organization, space.organization_id)
+    if not company or not company.is_active or not org or not org.is_active or company.organization_id != org.id:
+        return "indisponible"
+    if space.parent_group_id is not None:
+        parent = db.get(TrainingSpace, space.parent_group_id)
+        if (parent is None or parent.kind != "group" or parent.parent_group_id is not None
+                or _operationnel(db, parent, moment) != "ouvert"):
+            return "parent_indisponible"
+    return "ouvert"
+
+
+def etats(db, space, membre=None):
+    """Affichage fidèle à l'autorisation réelle; aucune mutation ni nouveau droit."""
+    enregistre = "archive" if space.archived_at is not None else ("brouillon" if space.draft else "publie")
+    operationnel = _operationnel(db, space, now())
+    if membre is None or membre.space_id != space.id:
+        droit = "aucun"
+    elif membre.revoked:
+        droit = "revoque"
+    elif operationnel != "ouvert" or not effective_roles(db, membre.user_id, space.company_id):
+        droit = "suspendu"
+    else:
+        droit = "formateur" if membre.kind == "trainer" else "stagiaire"
+    return {"enregistre": enregistre, "enregistre_label": ENREGISTRE_LABELS[enregistre],
+            "operationnel": operationnel, "operationnel_label": OPERATIONNEL_LABELS[operationnel],
+            "droit": droit, "droit_label": DROIT_LABELS[droit],
+            "droit_effectif": droit in ("formateur", "stagiaire")}
+
+
+def droits_effectifs(db, space, membres):
+    """Comptage des habilitations effectives, pas des seuls liens enregistrés."""
+    membres = [m[0] if isinstance(m, tuple) else m for m in membres]
+    membres = [m for m in membres if m.space_id == space.id]
+    ouvert = _operationnel(db, space, now()) == "ouvert"
+    revoques = sum(bool(m.revoked) for m in membres)
+    actifs = sum(not m.revoked and ouvert and bool(effective_roles(db, m.user_id, space.company_id)) for m in membres)
+    return {"actifs": actifs, "suspendus": len(membres)-actifs-revoques,
+            "revoques": revoques, "total": len(membres), "ouvert": ouvert}
+
+
 def status(space):
+    # Contrat historique : statut local enregistré, non utilisé comme droit effectif.
     if space.archived_at: return "Archivé"
     if now() >= space.ends_at: return "Terminé"
     if space.draft: return "Brouillon"

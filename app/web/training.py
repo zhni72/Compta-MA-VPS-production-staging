@@ -185,7 +185,7 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
             except tr.TrainingDenied:
                 continue
         spaces = [space for space in spaces if space.id in training_summary]
-    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,active_learners=active_learners,training_summary=training_summary)
+    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s: tr.etats(db,s),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
 
 
 @router.post('/formation/espaces')
@@ -255,7 +255,7 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
         if s.kind=='group':
             learners=[(uid,name) for uid,name in db.execute(select(User.id,User.full_name).join(TrainingMember,TrainingMember.user_id==User.id).where(TrainingMember.space_id==s.id,TrainingMember.kind=='learner',TrainingMember.revoked.is_(False))).all()
                       if tr.effective_roles(db,uid,s.company_id)]
-    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,tasks=tasks,submissions=by_task,names=names,learners=learners,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions))
+    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions))
 
 
 @router.post('/formation/{space_id}/devoirs')

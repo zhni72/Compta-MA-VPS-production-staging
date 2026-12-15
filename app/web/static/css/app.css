@@ -1,30 +1,36 @@
 /* ==========================================================================
-   Compta MA - theme de gestion (inspiration Sage Comptabilite / Ciel)
-   Palette sobre : bleu ardoise, gris, badges d'etat, tableaux denses.
+   Compta MA - palette unique de la marque LACOMPTA (source unique de verite).
+   Bleu #142D4E, vert #087F78, gris #475569, fond #F4F7FA, surface #FFFFFF,
+   texte #1E293B. Toute autre feuille consomme ces variables sans les redefinir.
    ========================================================================== */
 
 :root {
-  --primary: #0b5c8f;
-  --primary-dark: #084a74;
-  --primary-light: #e8f1f8;
-  --navy: #10283b;
-  --navy-light: #1b3a52;
-  --bg: #f2f5f8;
-  --surface: #ffffff;
-  --border: #d8e0e8;
-  --border-strong: #c2cdd8;
-  --text: #1d2b36;
-  --text-muted: #64798c;
-  --green: #1e7d45;
-  --green-bg: #e6f4ec;
-  --orange: #b76a00;
-  --orange-bg: #fdf1e0;
-  --red: #b3261e;
-  --red-bg: #fbeae9;
-  --blue-bg: #e8f1f8;
-  --grey-bg: #eef1f4;
-  --radius: 4px;
-  --shadow: 0 1px 2px rgba(16, 40, 59, .08);
+  --primary: #087F78;
+  --primary-dark: #075E59;
+  --primary-light: #E4F3F1;
+  --navy: #142D4E;
+  --navy-light: #1E3F66;
+  --bg: #F4F7FA;
+  --surface: #FFFFFF;
+  --border: #D9E5EB;
+  --border-strong: #94A3B8;
+  --text: #1E293B;
+  --text-muted: #475569;
+  --green: #166534;
+  --green-bg: #E4F3F1;
+  --orange: #92400E;
+  --orange-bg: #FDF1E0;
+  --red: #B91C1C;
+  --red-bg: #FBE9E7;
+  --blue-bg: #E8EEF5;
+  --grey-bg: #EEF2F6;
+  --radius: 10px;
+  --control-height: 40px;
+  --control-compact-height: 32px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --shadow: 0 2px 10px rgba(20, 45, 78, .043);
 }
 
 * { box-sizing: border-box; }
@@ -155,16 +161,16 @@ a:hover { text-decoration: underline; }
 /* ---------------------------------------------------------- Titre de page */
 .page-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 14px;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
   flex-wrap: wrap;
 }
 .page-head h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; }
 .breadcrumb { font-size: 12.5px; color: var(--text-muted); }
 .breadcrumb a { color: var(--text-muted); }
-.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
 
 /* ------------------------------------------------------------ Composants */
 .card {
@@ -187,7 +193,8 @@ a:hover { text-decoration: underline; }
 .card > .body { padding: 14px; }
 .card > .body.tight { padding: 0; }
 
-.grid { display: grid; gap: 14px; }
+.grid { display: grid; gap: var(--space-4); align-items: stretch; min-width: 0; }
+.grid > *, .form-grid > * { min-width: 0; }
 .grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -263,7 +270,10 @@ a:hover { text-decoration: underline; }
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-height: var(--control-height);
+  line-height: 1.35;
   padding: 7px 13px;
   border-radius: var(--radius);
   border: 1px solid var(--border-strong);
@@ -278,7 +288,7 @@ a:hover { text-decoration: underline; }
 .btn-primary:hover { background: var(--primary-dark); }
 .btn-success { background: var(--green); border-color: var(--green); color: #fff; }
 .btn-danger { background: #fff; border-color: #d9a5a2; color: var(--red); }
-.btn-small { padding: 4px 9px; font-size: 12.5px; }
+.btn-small { min-height: var(--control-compact-height); padding: 4px 9px; font-size: 12.5px; }
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
 .btn.disabled, .btn[aria-disabled="true"] {
   opacity: .55;
@@ -350,7 +360,9 @@ table.data .center { text-align: center; }
 table.data .code { font-family: "Consolas", "Courier New", monospace; font-size: 12.5px; }
 table.data .secondary { color: var(--text-muted); font-size: 12.5px; }
 .empty { padding: 26px; text-align: center; color: var(--text-muted); }
-.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; min-width: 0; }
+table.data th, table.data td { vertical-align: middle; line-height: 1.45; }
+table.data th.num, table.data td.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Barre de filtres */
 .filters {
@@ -370,6 +382,9 @@ label { font-size: 12.5px; font-weight: 600; color: #47596b; display: block; mar
 input[type="text"], input[type="email"], input[type="password"], input[type="number"],
 input[type="date"], select, textarea, input[type="search"] {
   width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  line-height: 1.35;
   padding: 7px 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -383,7 +398,7 @@ input:focus, select:focus, textarea:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 2px rgba(11, 92, 143, .15);
 }
-.form-grid { display: grid; gap: 12px; }
+.form-grid { display: grid; gap: var(--space-3); min-width: 0; align-items: start; }
 .form-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .form-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -620,10 +635,14 @@ input:focus, select:focus, textarea:focus {
   .sidebar { width: min(300px, 88vw); }
 }
 /* LAC-DELIVERY : actions des exercices et alignement des tableaux de lecture. */
-table.data td.exercice-actions { white-space: normal; min-width: 210px; }
-.exercice-actions .exercice-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
-.exercice-actions .exercice-action input { max-width: 100%; }
-.exercice-actions .exercice-action label { white-space: normal !important; }
-.exercice-actions > a { margin: 2px 4px 4px 0; white-space: normal; }
+table.data td.exercice-actions { white-space: normal; min-width: 180px; max-width: 360px; }
+.exercice-actions .exercice-action { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; gap: 6px; margin-bottom: 8px; }
+.exercice-actions .exercice-action input:not([type=hidden]):not([type=checkbox]) { width: 100%; min-width: 0; max-width: 100%; }
+.exercice-actions .exercice-action label { white-space: normal; margin: 0; }
+.exercice-actions .exercice-action button { justify-self: start; }
+.exercice-actions .exercise-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.exercice-actions details { margin-top: 6px; }
+.exercice-actions details > summary { min-height: var(--control-compact-height); }
+.exercice-actions .btn { white-space: normal; }
 table.data th.right, table.data td.right { text-align: right; font-variant-numeric: tabular-nums; }
 table.data tbody th { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }

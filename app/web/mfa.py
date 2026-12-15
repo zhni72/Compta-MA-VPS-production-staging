@@ -420,14 +420,26 @@ def desactiver(
 
 
 @router.get("/assistance", response_class=HTMLResponse)
-def page_assistance(request: Request) -> HTMLResponse:
-    """Aide publique : aucune donnée de compte, aucun changement d'état."""
+def page_assistance(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
+    """Aide publique ou personnelle, sans renouveler ni modifier la session."""
     from app.services.mailer import valid_email
     from urllib.parse import quote
 
+    from app.core.security import decode_token
+    from app.services.sessions import validate_session
+    from jwt import PyJWTError
+
+    user = None
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        try:
+            user, _ = validate_session(db, decode_token(token), touch_activity=False)
+        except (PyJWTError, SessionRefused):
+            pass
     email = (settings.support_email or "").strip()
     return _sans_cache(render(
-        request, "assistance.html", title="Assistance",
+        request, "assistance_authentifiee.html" if user else "assistance.html",
+        user=user, title="Assistance", active="assistance",
         support_email=email if valid_email(email) else None,
         support_mailto="mailto:" + quote(email, safe="@.+-_") if valid_email(email) else None,
     ))

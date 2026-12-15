@@ -139,7 +139,7 @@ async def _securite_publique(request: Request, call_next):
             return await _early_error_403(request, "Origine de la requête refusée. Revenez à votre session et réessayez.")
         if request.cookies.get(SESSION_COOKIE) or request.cookies.get(MFA_PENDING_COOKIE):
             if path not in _CSRF_SANS_SESSION and not await valid_csrf(request):
-                return await _early_error_403(request, "La preuve de sécurité du formulaire est manquante ou expirée. Actualisez la page.")
+                return await _early_error_403(request, "La preuve de sécurité du formulaire (CSRF) est manquante ou expirée. Actualisez la page.")
     response = await call_next(request)
     # 3) En-têtes de sécurité (OWASP Secure Headers ; HSTS posé par Nginx en HTTPS).
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

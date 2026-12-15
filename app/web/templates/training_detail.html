@@ -10,7 +10,9 @@
 {% block content %}
 <div class="page-head ws-hero">
   <div><div class="breadcrumb"><a href="/formation">Mes espaces de formation</a> &middot; FOR-{{ '%06d'|format(space.id) }}</div>
+    {% set etat = etats(space, member) %}
     <p class="ws-eyebrow">{{ 'Espace formateur' if member.kind == 'trainer' else 'Espace stagiaire' }}</p><h1>{{ space.name }}</h1>
+    <div class="ws-meta"><span class="ws-tag ws-tag-muted">Statut enregistré : {{ etat.enregistre_label }}</span><span class="ws-tag {{ 'ws-tag-active' if etat.operationnel == 'ouvert' else 'ws-tag-muted' }}">État opérationnel : {{ etat.operationnel_label }}</span><span class="ws-tag {{ 'ws-tag-active' if etat.droit_effectif else 'ws-tag-muted' }}">Droits effectifs : {{ etat.droit_label }}</span></div>
     <p>{{ 'Formateur' if member.kind=='trainer' else 'Stagiaire' }} · Dossier fictif · Accès jusqu'au {{ space.ends_at.strftime('%d/%m/%Y %H:%M') }} UTC</p>
   </div>
   <form method="post" action="/workspace/dossier">
