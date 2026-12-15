@@ -29,14 +29,14 @@
         {% for e in exercices %}
         <tr>
           <td><strong>{{ e.year }}</strong></td>
-          <td>{{ e.start_date | date_fr }}</td>
-          <td>{{ e.end_date | date_fr }}</td>
+          <td class="date-cell">{{ e.start_date | date_fr }}</td>
+          <td class="date-cell">{{ e.end_date | date_fr }}</td>
           <td class="center">
             <span class="badge {{ STATUS_BADGES.get(e.status) }}">{{ STATUS_LABELS.get(e.status) }}</span>
           </td>
           <td class="center">{{ stats.get(e.year, {}).get('ecritures', 0) }}</td>
           <td class="center">{{ stats.get(e.year, {}).get('documents', 0) }}</td>
-          <td class="center">{{ e.closed_at | date_fr if e.closed_at else '—' }}</td>
+          <td class="center date-cell">{{ e.closed_at | date_fr if e.closed_at else '—' }}</td>
           <td class="exercice-actions">
             <div class="exercise-links">
               <a class="btn btn-small" href="/etats/balance?year={{ e.year }}">Balance</a>

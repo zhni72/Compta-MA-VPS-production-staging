@@ -186,7 +186,7 @@
         <tr>
           <td><a href="/immobilisations/{{ ligne.code }}">{{ ligne.code }}</a></td>
           <td>{{ ligne.label }}</td>
-          <td>{{ ligne.date_sortie | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_sortie | date_fr }}</td>
           <td>{{ statuts.get(ligne.type, ligne.type) }}</td>
           <td class="num">{{ ligne.valeur_origine | amount }}</td>
           <td class="num">{{ ligne.amortissements | amount }}</td>

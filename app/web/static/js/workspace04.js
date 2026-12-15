@@ -3,7 +3,7 @@
   const toggle = document.querySelector(".ws-context-toggle");
   const context = document.getElementById("ws-context");
   if (toggle && context) {
-    const mobile = window.matchMedia("(max-width: 768px)");
+    const mobile = window.matchMedia("(max-width: 1024px)");
     const setContext = open => {
       context.hidden = !open;
       toggle.setAttribute("aria-expanded", String(open));
@@ -45,4 +45,33 @@
       admin.disabled = suspension;
     });
   });
+  // Tableaux : donner une étape de tabulation aux seuls conteneurs qui défilent.
+  // L'ensemble des colonnes et des actions reste présent dans le DOM.
+  const scrollRegions = [...document.querySelectorAll('.table-wrap, .card > .body, .invoice-print')]
+    .filter(el => el.querySelector('table') && !el.querySelector('.table-wrap'));
+  const syncRegions = () => scrollRegions.forEach(el => {
+    if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0'); el.dataset.uxScrollFocus = 'true';
+      }
+      if (!el.hasAttribute('role')) {
+        el.setAttribute('role', 'region'); el.dataset.uxScrollRole = 'true';
+      }
+      if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) {
+        const heading = el.querySelector('caption, h2, h3') || el.closest('.card')?.querySelector('header, h2') || document.querySelector('main h1');
+        el.setAttribute('aria-label', 'Tableau défilant' + (heading ? ' — ' + heading.textContent.trim() : ''));
+        el.dataset.uxScrollLabel = 'true';
+      }
+    } else if (document.activeElement !== el) {
+      if (el.dataset.uxScrollFocus) { el.removeAttribute('tabindex'); delete el.dataset.uxScrollFocus; }
+      if (el.dataset.uxScrollRole) { el.removeAttribute('role'); delete el.dataset.uxScrollRole; }
+      if (el.dataset.uxScrollLabel) { el.removeAttribute('aria-label'); delete el.dataset.uxScrollLabel; }
+    }
+  });
+  syncRegions();
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(syncRegions);
+    scrollRegions.forEach(el => { observer.observe(el); el.querySelectorAll('table').forEach(table => observer.observe(table)); });
+  }
+  window.addEventListener('resize', syncRegions);
 })();

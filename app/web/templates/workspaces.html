@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-head ws-hero"><div><p class="ws-eyebrow">{{ 'Administration plateforme' if platform else 'Portefeuille professionnel' }}</p><h1>{{ 'Organisations et habilitations' if platform else 'Mon portefeuille clients' }}</h1><p>{{ 'Pilotez les organisations et leurs accès.' if platform else 'Retrouvez les dossiers et les collaborateurs de votre périmètre.' }}</p></div><div class="ws-hero-meta"><span class="ws-tag">{{ 'Plateforme' if platform else 'Organisation' }}</span><a class="btn" href="#org-search">Rechercher une organisation</a></div></div>
+<div class="page-head ws-hero"><div><p class="ws-eyebrow">{{ 'Administration plateforme' if platform else 'Portefeuille professionnel' }}</p><h1>{{ 'Organisations et habilitations' if platform else 'Mon portefeuille clients' }}</h1><p>{{ 'Pilotez les organisations et leurs accès.' if platform else 'Retrouvez les dossiers et les collaborateurs de votre périmètre.' }}</p></div><div class="ws-hero-meta"><span class="ws-tag">{{ 'Plateforme' if platform else 'Organisation' }}</span></div></div>
 <p>Les droits sont attribués par dossier. Les comptes personnels et leur sécurité restent gérés par la plateforme.</p>
 <div class="grid cols-3"><div class="kpi"><div class="label">Organisations actives administrables</div><div class="value">{{ views|length }}</div></div><div class="kpi"><div class="label">Dossiers actifs du périmètre</div><div class="value">{{ views|map(attribute='companies')|map('length')|sum }}</div></div><div class="kpi"><div class="label">Appartenances actives</div><div class="value">{% set ns=namespace(count=0) %}{% for v in views %}{% for membership, uid, name, email in v.members if membership.is_active %}{% set ns.count=ns.count+1 %}{% endfor %}{% endfor %}{{ ns.count }}</div></div></div>
 
@@ -23,9 +23,9 @@
 {% endif %}
 <div class="ws-section-heading"><h2>{{ 'Organisations administrables' if platform else 'Mes organisations et dossiers' }}</h2><span>{{ views|length }} organisation(s)</span></div>
 <div class="ws-filter"><label for="org-search">Rechercher une organisation</label><input id="org-search" type="search" data-filter="org-card" placeholder="Nom ou type d’organisation"><p class="ws-filter-result" data-filter-result="org-card" role="status"></p></div>
-{% for v in views %}
+<div class="ws-directory">{% for v in views %}
 <section class="card org-card" data-filter-text="{{ v.org.name }} {{ v.org.kind }}" aria-labelledby="org-{{ v.org.id }}">
-<h2 class="entity-title" id="org-{{ v.org.id }}">{% if v.has_logo %}<img class="tenant-logo" src="/branding/organization/{{ v.org.id }}.png" alt="">{% endif %}{{ v.org.name }}</h2><div class="ws-meta"><span class="ws-tag">{{ v.companies|length }} dossier(s)</span><span class="ws-tag">{{ v.members|length }} appartenance(s)</span></div><details class="org-details"><summary>Ouvrir la fiche de l’organisation</summary>
+<h2 class="entity-title" id="org-{{ v.org.id }}">{% if v.has_logo %}<img class="tenant-logo" src="/branding/organization/{{ v.org.id }}.png" alt="">{% endif %}{{ v.org.name }}</h2><div class="ws-meta"><span class="ws-tag">{{ "Entreprise" if v.org.kind == "enterprise" else ("Cabinet / fiduciaire" if v.org.kind == "cabinet" else "Dossier historique") }}</span><span class="ws-tag">{{ v.companies|length }} dossier(s)</span><span class="ws-tag">{{ v.members|length }} appartenance(s)</span></div><details class="org-details"><summary>Ouvrir la fiche de l’organisation</summary>
 {% set pro = v.org.kind != 'legacy' %}
 {% if pro %}
 <p>{{ 'Cabinet / fiduciaire' if v.org.kind=='cabinet' else 'Entreprise' }} · {{ v.companies|length }} dossier(s) actif(s) · {{ v.archived|length }} archivé(s)</p>
@@ -87,6 +87,6 @@
 {% endfor %}</div>
 {% else %}<p>Aucun membre.</p>{% endfor %}
 </details></section>
-{% endfor %}
+{% endfor %}</div>
 {% if archived_orgs %}<section class="card"><h2>Organisations archivées</h2>{% for org in archived_orgs %}<p>{{ org.name }} — #{{ org.id }} · Archivée (données conservées)</p>{% endfor %}</section>{% endif %}
 {% endblock %}

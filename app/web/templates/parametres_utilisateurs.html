@@ -36,7 +36,7 @@
           </td>
           <td class="center">{{ statuts.get(u.status or 'actif', u.status) }}</td>
           <td class="center">{{ 'Oui' if u.id in mfa_actifs else 'Non' }}</td>
-          <td>{{ u.expires_at.strftime('%d/%m/%Y') if u.expires_at else '—' }}</td>
+          <td class="date-cell">{{ u.expires_at.strftime('%d/%m/%Y') if u.expires_at else '—' }}</td>
           <td style="white-space:normal; min-width:260px">
             {% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) %}
             {% if u.status == 'suspendu' or not u.is_active %}

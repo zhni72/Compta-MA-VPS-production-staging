@@ -307,8 +307,8 @@
           <td class="num">{{ declaration.montant | amount }}</td>
           <td style="font-size:12px">{{ declaration.fichier_nom or '' }}</td>
           <td style="font-size:11px">{{ (declaration.fichier_hash or '')[:16] }}</td>
-          <td>{{ declaration.soumise_le | date_fr }}</td>
-          <td>{{ declaration.accuse_le | date_fr }}</td>
+          <td class="date-cell">{{ declaration.soumise_le | date_fr }}</td>
+          <td class="date-cell">{{ declaration.accuse_le | date_fr }}</td>
         </tr>
         {% endfor %}
       </tbody>

@@ -164,12 +164,12 @@
           <td class="num">{{ ligne.ordre }}</td>
           <td class="code">{{ ligne.num }}</td>
           <td>{{ ligne.designation }}</td>
-          <td>{{ ligne.date_facture | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_facture | date_fr }}</td>
           <td class="code">{{ ligne.if_fournisseur or '—' }}</td>
           <td class="code">{{ ligne.ice_fournisseur or '—' }}</td>
           <td class="num">{{ ligne.taux | amount }}</td>
           <td class="center">{{ ligne.mode_id }}</td>
-          <td>{{ ligne.date_paiement | date_fr if ligne.date_paiement else '—' }}</td>
+          <td class="date-cell">{{ ligne.date_paiement | date_fr if ligne.date_paiement else '—' }}</td>
           <td class="num">{{ ligne.mht | amount }}</td>
           <td class="num">{{ ligne.tva | amount }}</td>
           <td class="num">{{ ligne.ttc | amount }}</td>

@@ -45,7 +45,7 @@
         <tbody>
           {% for l in livre.lines[:15] %}
           <tr>
-            <td>{{ l.entry_date | date_fr }}</td>
+            <td class="date-cell">{{ l.entry_date | date_fr }}</td>
             <td>{{ l.entry_number }} — {{ l.entry_label }}</td>
             <td class="num">{{ l.debit | amount }}</td>
             <td class="num">{{ l.credit | amount }}</td>
@@ -82,7 +82,7 @@
         {% for f in documents %}
         <tr>
           <td><a href="/factures/{{ f.id }}">{{ f.number or ('Brouillon #' ~ f.id) }}</a></td>
-          <td>{{ f.invoice_date | date_fr }}</td>
+          <td class="date-cell">{{ f.invoice_date | date_fr }}</td>
           <td>{{ 'Vente' if f.invoice_type == 'vente' else 'Achat' }}{% if f.is_credit_note %} (avoir){% endif %}</td>
           <td class="num">{{ f.total_ht | amount }}</td>
           <td class="num">{{ f.total_vat | amount }}</td>

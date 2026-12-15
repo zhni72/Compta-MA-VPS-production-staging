@@ -69,7 +69,7 @@
         {% for alerte in alertes %}
         <tr>
           <td class="code">{{ alerte.compte }}</td>
-          <td>{{ alerte.date | date_fr }}</td>
+          <td class="date-cell">{{ alerte.date | date_fr }}</td>
           <td>{{ alerte.label }}</td>
           <td class="num">{{ alerte.montant | amount }}</td>
           <td class="num">{{ alerte.anciennete_jours }} j</td>
@@ -149,7 +149,7 @@
       <tbody>
         {% for ligne in lignes %}
         <tr>
-          <td>{{ ligne.horodatage.strftime('%d/%m/%Y %H:%M:%S') if ligne.horodatage else '—' }}</td>
+          <td class="date-cell">{{ ligne.horodatage.strftime('%d/%m/%Y %H:%M:%S') if ligne.horodatage else '—' }}</td>
           <td>{{ ligne.utilisateur }}</td>
           <td><strong>{{ ligne.action }}</strong></td>
           <td>{{ ligne.entite }}</td>

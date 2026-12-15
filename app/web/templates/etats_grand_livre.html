@@ -28,7 +28,7 @@
     </div>
     <div class="field">
       <label for="year">Exercice</label>
-      <input type="number" id="year" name="year" value="{{ exercice }}" min="2000" max="2100" style="min-width:110px">
+      <input type="number" id="year" name="year" value="{{ exercice }}" min="2000" max="2100">
     </div>
     <div class="field">
       <label for="month">Mois</label>
@@ -63,7 +63,7 @@
       <tbody>
         {% for l in livre.lines %}
         <tr>
-          <td>{{ l.entry_date | date_fr }}</td>
+          <td class="date-cell">{{ l.entry_date | date_fr }}</td>
           <td class="code">{{ l.entry_number or '' }}</td>
           <td>{{ l.entry_label }}</td>
           <td class="secondary">{{ l.line_label or '' }}</td>

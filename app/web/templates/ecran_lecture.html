@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h2>{{ titre }}</h2>
+    <h1>{{ titre }}</h1>
     {% if sous_titre %}<div class="hint">{{ sous_titre }}</div>{% endif %}
   </div>
   <div class="actions">
@@ -23,6 +23,12 @@
 {% endif %}
 
 {% for tableau in tableaux %}
+{% set numeriques = namespace(indices=[]) %}
+{% for colonne in tableau.colonnes %}
+  {% if colonne.startswith('Montant') or colonne.startswith('N (') or colonne in ['N-1', 'Variation', 'Quantite', 'Quantite theorique', 'Cout unitaire', 'CMUP', 'Valeur theorique', 'Valeur comptable', "Valeur d'inventaire", 'Provision', 'Dotation', 'Ecritures', 'Nombre'] or (colonne == 'Valeur' and tableau.titre == 'Mouvements valorises') %}
+    {% set numeriques.indices = numeriques.indices + [loop.index0] %}
+  {% endif %}
+{% endfor %}
 <div class="card">
   <header><span>{{ tableau.titre or 'Detail' }}</span></header>
   <div class="body">
@@ -30,7 +36,7 @@
       <thead>
         <tr>
           {% for colonne in tableau.colonnes %}
-          <th class="{{ 'right' if tableau.alignement == 'right' and not loop.first }}">{{ colonne }}</th>
+          <th scope="col" class="{{ 'num' if loop.index0 in numeriques.indices else 'text-cell' }}">{{ colonne }}</th>
           {% endfor %}
         </tr>
       </thead>
@@ -38,7 +44,7 @@
         {% for ligne in tableau.lignes %}
         <tr>
           {% for cellule in ligne %}
-          <td class="{{ 'right' if tableau.alignement == 'right' and not loop.first }}">{{ cellule }}</td>
+          <td class="{{ 'num' if loop.index0 in numeriques.indices else 'text-cell' }}">{{ cellule }}</td>
           {% endfor %}
         </tr>
         {% else %}
@@ -49,7 +55,7 @@
       <tfoot>
         <tr>
           {% for cellule in tableau.total %}
-          <td class="{{ 'right' if not loop.first }}"><strong>{{ cellule }}</strong></td>
+          <td class="{{ 'num' if loop.index0 in numeriques.indices else 'text-cell' }}"><strong>{{ cellule }}</strong></td>
           {% endfor %}
         </tr>
       </tfoot>

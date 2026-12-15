@@ -98,7 +98,7 @@
         {% for f in derniers_documents %}
         <tr>
           <td><a href="/factures/{{ f.id }}">{{ f.number or 'Brouillon #' ~ f.id }}</a></td>
-          <td>{{ f.invoice_date | date_fr }}</td>
+          <td class="date-cell">{{ f.invoice_date | date_fr }}</td>
           <td>{{ 'Vente' if f.invoice_type == 'vente' else 'Achat' }}{% if f.is_credit_note %} (avoir){% endif %}</td>
           <td>{{ tiers_map.get(f.partner_id, '—') }}</td>
           <td class="num">{{ f.total_ht | amount }}</td>
@@ -125,7 +125,7 @@
           <tr>
             <td><a href="/factures/{{ f.id }}">{{ f.number }}</a></td>
             <td>{{ tiers_map.get(f.partner_id, '—') }}</td>
-            <td>{{ f.due_date | date_fr }}</td>
+            <td class="date-cell">{{ f.due_date | date_fr }}</td>
             <td class="num">{{ f.remaining_amount | amount }}</td>
           </tr>
           {% else %}

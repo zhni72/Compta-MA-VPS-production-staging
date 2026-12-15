@@ -95,7 +95,7 @@
           <td><a href="/immobilisations/{{ f.code }}">{{ f.code }}</a></td>
           <td>{{ f.label }}</td>
           <td class="code">{{ f.account_number }}</td>
-          <td>{{ f.acquisition_date | date_fr }}{% if f.service_date %}<br><span class="secondary">service : {{ f.service_date | date_fr }}</span>{% endif %}</td>
+          <td class="date-cell">{{ f.acquisition_date | date_fr }}{% if f.service_date %}<br><span class="secondary">service : {{ f.service_date | date_fr }}</span>{% endif %}</td>
           <td class="num">{{ f.valeur_origine | amount }}</td>
           <td class="center">{{ f.duree_annees }} an(s)</td>
           <td>{{ methodes.get(f.mode, f.mode) }}</td>

@@ -57,7 +57,7 @@
       <tbody>
         {% for r in reglements %}
         <tr>
-          <td>{{ r.payment_date | date_fr }}</td>
+          <td class="date-cell">{{ r.payment_date | date_fr }}</td>
           <td>
             {% if r.invoice_id %}
             <a href="/factures/{{ r.invoice_id }}">{{ factures.get(r.invoice_id, '#' ~ r.invoice_id) }}</a>

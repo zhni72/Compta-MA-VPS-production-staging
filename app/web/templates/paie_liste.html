@@ -226,7 +226,7 @@
             <td>{{ declaration.periode }}</td>
             <td>{{ declaration.mode_depot }}</td>
             <td>{{ declaration.statut_libelle }}</td>
-            <td>{{ declaration.accuse_le | date_fr }}</td>
+            <td class="date-cell">{{ declaration.accuse_le | date_fr }}</td>
           </tr>
           {% endfor %}
         </tbody>

@@ -22,7 +22,7 @@
     .personal-menu-panel form { margin: 4px 0 0; padding-top: 4px; border-top: 1px solid #e2e8f0; }
     .personal-menu-panel .personal-divider { border-top: 1px solid #e2e8f0; margin: 4px 0; }
     @media (max-width: 640px) { .personal-menu > summary { max-width: 45vw; } .personal-menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .personal-menu > summary .badge { display: none; } .personal-menu-panel { position: fixed; top: auto; right: 12px; } }
-    @media (max-width: 768px) { body.nav-open .sidebar { transition-property: transform; } }
+    @media (max-width: 1024px) { body.nav-open .sidebar { transition-property: transform; } }
   </style>
   {% block head_extra %}{% endblock %}
 </head>
@@ -95,9 +95,9 @@
     <button type="button" class="nav-close" aria-controls="main-nav">Fermer le menu<span aria-hidden="true"> ✕</span></button>
     <p class="ws-nav-label">Espace de travail</p>
     <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}" {% if active == 'tableau-de-bord' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Tableau de bord</a>
-    {% if workspace_formation_available %}<a href="/formation" class="{{ 'active' if active == 'formation' }}" {% if active == 'formation' %}aria-current="page"{% endif %}>Formation</a>{% endif %}
+    {% if workspace_formation_available %}<a href="/formation" class="{{ 'active' if active == 'formation' }}" {% if active == 'formation' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-5 9 5-9 5z M7 12v5l5 3 5-3v-5"/></svg>Formation</a>{% endif %}
 
-    {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}" {% if active == 'espaces' %}aria-current="page"{% endif %}>Organisations &amp; habilitations</a>{% endif %}
+    {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}" {% if active == 'espaces' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18 M5 21V7h8v14 M13 21V3h6v18 M8 11h2 M8 15h2 M16 7h1 M16 11h1"/></svg>Organisations &amp; habilitations</a>{% endif %}
     {% if workspace_accounting_available %}
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-commerce">Commerce<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-commerce">
@@ -189,7 +189,7 @@
       {% if docs_enabled %}<a href="/docs" target="_blank"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>API technique (avancé)</a>{% endif %}
     </div>
     {% endif %}
-    {% if user and (personal_menu_available is not defined or personal_menu_available) %}<a href="/mon-compte">Mon profil</a><a href="/sessions">Mes sessions</a>{% endif %}
+    {% if user and (personal_menu_available is not defined or personal_menu_available) %}<a href="/mon-compte"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Mon profil</a><a href="/sessions"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v12H3z M8 20h8 M12 16v4"/></svg>Mes sessions</a>{% endif %}
   </nav>
   <button type="button" class="nav-backdrop" tabindex="-1" aria-hidden="true" aria-label="Fermer le menu de navigation"></button>
 
@@ -226,7 +226,7 @@
       var bloc = document.getElementById(id);
       var actif = !!(bloc && bloc.querySelector('a.active'));
       if (actif) { bouton.classList.add('has-active'); }
-      appliquer(bouton, actif || etats[id] !== false);
+      appliquer(bouton, actif || etats[id] === true);
       bouton.addEventListener('click', function () {
         var ouvert = bouton.getAttribute('aria-expanded') !== 'true';
         appliquer(bouton, ouvert);
@@ -242,7 +242,7 @@
     var fond = document.querySelector('.nav-backdrop');
     var fermer = document.querySelector('.nav-close');
     if (!bascule || !menu || !fermer) { return; }
-    var mobile = window.matchMedia('(max-width: 768px)');
+    var mobile = window.matchMedia('(max-width: 1024px)');
     var background = Array.from(document.querySelectorAll('body > .skip-link, body > .topbar, body > .demo-banner, .layout > main'));
     var previousInert = new Map();
     var opened = false;

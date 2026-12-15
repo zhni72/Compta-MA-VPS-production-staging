@@ -52,7 +52,7 @@
         {% for e in ecritures %}
         <tr>
           <td class="code">{{ e.entry_number or '—' }}</td>
-          <td>{{ e.entry_date | date_fr }}</td>
+          <td class="date-cell">{{ e.entry_date | date_fr }}</td>
           <td>{{ journaux_map.get(e.journal_id, '?') }}</td>
           <td>
             {{ e.label }}

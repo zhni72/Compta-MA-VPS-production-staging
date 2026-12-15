@@ -80,14 +80,14 @@
             <a href="/factures/{{ f.id }}">{{ f.number or ('Brouillon #' ~ f.id) }}</a>
             {% if f.is_credit_note %}<span class="badge badge-grey">Avoir</span>{% endif %}
           </td>
-          <td>{{ f.invoice_date | date_fr }}</td>
+          <td class="date-cell">{{ f.invoice_date | date_fr }}</td>
           <td>{{ tiers_map.get(f.partner_id, '—') }}</td>
           <td class="num">{{ f.total_ht | amount }}</td>
           <td class="num">{{ f.total_vat | amount }}</td>
           <td class="num"><strong>{{ f.total_ttc | amount }}</strong></td>
           <td class="num">{{ f.paid_amount | amount }}</td>
           <td class="num">{{ f.remaining_amount | amount }}</td>
-          <td>{{ f.due_date | date_fr }}</td>
+          <td class="date-cell">{{ f.due_date | date_fr }}</td>
           <td><span class="badge {{ STATUS_BADGES.get(f.status) }}">{{ STATUS_LABELS.get(f.status) }}</span></td>
           <td class="center">
             {% if f.status != 'cancelled' %}

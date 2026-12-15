@@ -1,10 +1,9 @@
 """P1B - Responsive UX : verrouillage des bandes, du tiroir et des conteneurs.
 
 Ne teste **aucune** logique metier : uniquement la source de presentation
-(breakpoints 1024 / 768 / 390 px, tiroir de navigation, bandeau sans
+(breakpoints 1280 / 1024 / 600 / 390 px, tiroir de navigation, bandeau sans
 debordement, tableaux dans un conteneur defilant) et le rendu des ecrans de
-reference. Le classement pixel (scrollWidth reel) reste une recette manuelle
-sur les 4 largeurs 1440 / 1024 / 768 / 390.
+reference. La recette DOM renforcée est portée par test_fq01_ux_final.py.
 """
 
 from __future__ import annotations
@@ -81,9 +80,9 @@ def _classes_ouvertes_a_chaque_tableau(texte: str) -> list[set[str]]:
 #                                    CSS                                       #
 # --------------------------------------------------------------------------- #
 def test_bandes_de_largeur_standardisees():
-    """1440 (base) + les trois bandes imposees : 1024 / 768 / 390 px."""
+    """Bandes de la grille et du tiroir ; la recette DOM couvre les intermédiaires."""
     css = _css()
-    for bande in ("1024px", "768px", "390px"):
+    for bande in ("1280px", "1024px", "600px", "390px"):
         assert f"@media (max-width: {bande})" in css, f"bande absente : {bande}"
     # Les anciennes bandes (1100 / 760) sont retirees : une seule logique.
     assert "@media (max-width: 1100px)" not in css
@@ -120,11 +119,14 @@ def test_groupe_actif_toujours_identifiable():
 
 def test_cibles_tactiles_et_formulaires_adaptatifs():
     css = _css()
-    assert ".btn { min-height: 40px; }" in css
-    assert "min-height: 42px" in css  # liens du tiroir
+    assert "--control-height: 40px;" in css
+    assert "--control-height: 44px;" in css
+    assert "@media (pointer: coarse)" in css
+    assert re.search(r"\.btn \{[^}]*min-height: var\(--control-height\)", css)
+    assert ".sidebar a, .sidebar button.group-title, .nav-close { min-height: 44px; }" in css
     assert ".filters .field { flex: 1 1 180px; }" in css
-    # Grilles KPI et formulaires : 1 colonne en 390 px.
-    bloc_390 = css[css.index("@media (max-width: 390px)") :]
+    # Grilles KPI et formulaires : 1 colonne sur téléphone.
+    bloc_390 = css[css.index("@media (max-width: 600px)") :]
     assert "grid-template-columns: minmax(0, 1fr)" in bloc_390
     assert ".form-grid.cols-4" in css and ".form-grid.cols-2" in css
 

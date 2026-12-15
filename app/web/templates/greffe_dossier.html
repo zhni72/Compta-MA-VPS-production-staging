@@ -9,19 +9,19 @@
       {% if depot %}&middot; {{ depot.etat_libelle }}{% else %}&middot; aucun dossier{% endif %}
     </div>
   </div>
-  <div class="actions">
+  </div>
+<div class="card"><div class="body actions greffe-toolbar">
     <form method="get" action="/greffe" class="inline">
-      <input type="number" name="year" value="{{ exercice }}" min="2000" max="2100"
-             style="width:90px" aria-label="Exercice">
+      <div class="field"><label for="greffe-year">Exercice</label><input id="greffe-year" type="number" name="year" value="{{ exercice }}" min="2000" max="2100"></div>
       <button type="submit" class="btn">Afficher</button>
     </form>
     {% if depot %}
     {% if can_web_action(user, "accounting") %}<form method="post" action="/greffe/{{ depot.id }}/pieces/generer" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label class="hint" for="date_ag_generer" style="margin-right:6px">Date AG</label>
-      <input type="date" id="date_ag_generer" name="date_ag" style="width:150px"
+      <div class="field"><label for="date_ag_generer">Date AG</label>
+      <input type="date" id="date_ag_generer" name="date_ag"
              value="{{ depot.date_ag.isoformat() if depot.date_ag else '' }}"
-             aria-label="Date de l'assemblée générale">
+             aria-label="Date de l'assemblée générale"></div>
       <button type="submit" class="btn btn-primary">Générer les pièces</button>
     </form>{% endif %}
     <a class="btn" href="/greffe/{{ depot.id }}/dossier">⬇ Archive ZIP</a>
@@ -179,7 +179,7 @@
 {% endif %}
 
 {% if depot %}
-<div class="grid cols-3">
+<div class="grid cols-3 align-start">
   <div class="card">
     <header><span>Téléverser une pièce</span></header>
     <div class="body">
@@ -187,7 +187,7 @@
             enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
-          <label for="piece_code">Pièce <span class="required">*</span></label>
+          <label for="piece_code">Pièce <span class="required" aria-hidden="true"></span></label>
           <select id="piece_code" name="piece_code">
             {% for piece in pieces_disponibles %}
             <option value="{{ piece.code }}">{{ piece.libelle }}</option>
@@ -195,7 +195,7 @@
           </select>
         </div>
         <div class="field">
-          <label for="fichier">Fichier PDF (≤ 10 Mo) <span class="required">*</span></label>
+          <label for="fichier">Fichier PDF (≤ 10 Mo) <span class="required" aria-hidden="true"></span></label>
           <input type="file" id="fichier" name="fichier" accept="application/pdf" required>
         </div>
         <button type="submit" class="btn btn-primary">Téléverser</button>
@@ -298,7 +298,7 @@
       <tbody>
         {% for evenement in journal %}
         <tr>
-          <td>{{ evenement.date_evenement | date_fr }}</td>
+          <td class="date-cell">{{ evenement.date_evenement | date_fr }}</td>
           <td>{{ etats.get(evenement.etat_avant, evenement.etat_avant) }}</td>
           <td>{{ etats.get(evenement.etat_apres, evenement.etat_apres) }}</td>
           <td>{{ evenement.motif or '—' }}</td>
@@ -327,10 +327,10 @@
           <td><a href="/greffe?year={{ ligne.exercice }}">{{ ligne.exercice }}</a></td>
           <td>{{ ligne.forme_juridique }}</td>
           <td>{{ ligne.etat_libelle }}</td>
-          <td>{{ ligne.date_limite_depot | date_fr }}</td>
-          <td>{{ ligne.date_approbation | date_fr }}</td>
-          <td>{{ ligne.date_limite_paiement | date_fr }}</td>
-          <td>{{ ligne.date_depot | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_limite_depot | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_approbation | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_limite_paiement | date_fr }}</td>
+          <td class="date-cell">{{ ligne.date_depot | date_fr }}</td>
           <td>
             {% if ligne.certificat_hash %}
             <span class="badge badge-green">archivé</span>

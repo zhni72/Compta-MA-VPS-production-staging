@@ -113,7 +113,7 @@
       <tbody>
         {% for ligne in courant.lines %}
         <tr>
-          <td>{{ ligne.line_date | date_fr }}</td>
+          <td class="date-cell">{{ ligne.line_date | date_fr }}</td>
           <td>{{ ligne.label }}</td>
           <td class="code">{{ ligne.reference or '—' }}</td>
           <td class="num">{{ ligne.debit | amount }}</td>
