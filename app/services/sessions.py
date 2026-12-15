@@ -88,9 +88,18 @@ def is_privileged(user: User) -> bool:
                 or any_effective_roles(db, user.id).intersection(PRIVILEGED_ROLES))
 
 
+def professional_mfa_required(user: User) -> bool:
+    """A professional identity keeps MFA even after contextual access is revoked."""
+    from app.models.workspace import Organization, OrganizationMembership
+    db = object_session(user)
+    return bool(db is not None and db.scalar(select(OrganizationMembership.user_id).join(
+        Organization, Organization.id == OrganizationMembership.organization_id).where(
+        OrganizationMembership.user_id == user.id, Organization.kind.in_(['enterprise','cabinet'])).limit(1)) is not None)
+
+
 def mfa_required_for(user: User) -> bool:
     """Politique MFA distincte de la notion de privilège et de l'inactivité."""
-    return settings.mfa_required_all or (settings.mfa_required_privileged and is_privileged(user))
+    return settings.mfa_required_all or professional_mfa_required(user) or (settings.mfa_required_privileged and is_privileged(user))
 
 
 def mfa_enrolled(db: Session, user_id: int) -> bool:

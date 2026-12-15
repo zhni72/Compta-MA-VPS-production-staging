@@ -51,6 +51,7 @@ from app.web.deps import (
     NotAuthenticated,
     NotAuthorized,
     TrainingConfirmationRequired,
+    WorkspaceConfirmationRequired,
     docs_enabled,
     is_safe_origin,
     render,
@@ -170,6 +171,8 @@ def _error_403(request: Request, message: str) -> HTMLResponse:
 
 @app.exception_handler(NotAuthorized)
 async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
+    if isinstance(exc, WorkspaceConfirmationRequired):
+        return _error_403(request, str(exc))
     if isinstance(exc, TrainingConfirmationRequired):
         return _error_403(request, "Confirmation administrative requise ou expirée. Revenez à Formation pour confirmer votre identité.")
     return _error_403(request, "Votre rôle ne permet pas cette opération ou les conditions d’accès ne sont plus remplies.")

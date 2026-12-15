@@ -35,6 +35,10 @@ def _scope(db, actor_id, org_id):
     org = db.execute(select(Organization).where(Organization.id == org_id).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
     if org is None or not may_administer_organization(db, actor_id, org_id):
         raise WorkspaceDenied('Organisation non autorisée')
+    if org.kind != 'legacy':
+        from app.core.config import settings
+        if not (settings.is_demo or settings.environment == 'test'):
+            raise WorkspaceDenied('Organisation professionnelle fermée dans cet environnement')
     return is_platform_admin(db, actor_id)
 
 
@@ -65,6 +69,17 @@ def set_membership(db, actor_id, org_id, target_id, *, active, org_admin=False):
     if m is None:
         m = OrganizationMembership(organization_id=org_id, user_id=target_id)
         db.add(m)
+    org = db.get(Organization, org_id)
+    if org.kind != 'legacy':
+        if active and _identity(db, target_id) is None:
+            raise WorkspaceDenied('Compte inactif ou non utilisable')
+        if not active:
+            # Retirer les rôles contextuels pour éviter une réactivation implicite.
+            previous = list(db.scalars(select(CompanyRoleAssignment).where(CompanyRoleAssignment.organization_id==org_id, CompanyRoleAssignment.user_id==target_id)))
+            for assignment in previous:
+                db.delete(assignment)
+            if before is not None:
+                before['removed_assignments'] = [{'company_id':a.company_id,'role_id':a.role_id} for a in previous]
     m.is_active = bool(active)
     m.is_org_admin = bool(org_admin)
     db.flush()
@@ -92,6 +107,11 @@ def replace_company_roles(db, actor_id, org_id, company_id, target_id, codes):
     old = {code for _,code in previous}
     if not platform and ('ADMIN' in codes or 'ADMIN' in old):
         raise WorkspaceDenied('Le rôle ADMIN dossier est réservé à la plateforme')
+    if db.get(Organization, org_id).kind != 'legacy':
+        if codes and _identity(db,target_id) is None:
+            raise WorkspaceDenied('Compte inactif ou non utilisable')
+        if not platform and 'EXPERT_COMPTABLE' in (codes | old):
+            raise WorkspaceDenied('Le rôle expert-comptable est réservé à la plateforme')
     for assignment,code in previous:
         if code not in codes:
             db.delete(assignment)

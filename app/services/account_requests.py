@@ -120,6 +120,8 @@ def _verifier_dossiers(db: Session, ids: list[int]) -> None:
         org = db.get(Organization, company.organization_id)
         if org is None or not org.is_active:
             raise AccountFlowError("Organisation inactive ou inconnue.")
+        if org.kind != "legacy":
+            raise AccountFlowError("Dossier professionnel réservé aux invitations privées.")
 
 
 def _verrouiller_demande(db: Session, demande: AccountRequest) -> AccountRequest:
@@ -354,6 +356,14 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
             return training.accept_invitation(db, demande, training_invitation, password_hash)
         except training.TrainingDenied as exc:
             raise AccountFlowError("Invitation pédagogique invalide ou périmée.") from exc
+    from app.models.workspace import ProfessionalInvitation
+    professional = db.get(ProfessionalInvitation, demande.id)
+    if professional is not None:
+        from app.services import professional as pro
+        try:
+            return pro.accept_invitation(db, demande, professional, password_hash)
+        except pro.WorkspaceDenied as exc:
+            raise AccountFlowError("Invitation professionnelle invalide ou périmée.") from exc
     _verifier_parcours(demande.kind)
     company_ids = [int(cid) for cid in json.loads(demande.assigned_company_ids or "[]")]
     _verifier_dossiers(db, company_ids)

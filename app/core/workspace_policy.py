@@ -91,6 +91,9 @@ def grant_company_roles(db, user_id, company_id, codes):
     """Ordinary provisioning cannot grant access to a pedagogical dossier."""
     if db.execute(select(TrainingSpace.id).where(TrainingSpace.company_id == company_id)).scalar_one_or_none() is not None:
         raise ValueError('Affectations pédagogiques réservées au service formation')
+    company = db.get(Company, company_id)
+    if company is not None and db.get(Organization, company.organization_id).kind != 'legacy':
+        raise ValueError('Affectations professionnelles réservées au service organisations')
     _grant_company_roles(db, user_id, company_id, codes)
 
 

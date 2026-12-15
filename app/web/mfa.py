@@ -394,7 +394,8 @@ def desactiver(
     db: Session = Depends(get_db),
     user: User = Depends(get_web_user),
 ) -> RedirectResponse:
-    if settings.mfa_required_all:
+    from app.services.sessions import professional_mfa_required
+    if settings.mfa_required_all or professional_mfa_required(user):
         from app.web.deps import NotAuthorized
         raise NotAuthorized()
     # Ré-authentification : le mot de passe courant est re-demandé (NIST).

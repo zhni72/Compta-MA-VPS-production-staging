@@ -71,6 +71,7 @@ KIND_LABELS = {
     DEMANDE_KIND_PROSPECT: "DEMO prospect (lecture seule)",
     DEMANDE_KIND_FORMATION: "DEMO formation",
     DEMANDE_KIND_LIVE: "Compte client",
+    "professional": "Invitation professionnelle privée",
 }
 
 
@@ -368,6 +369,12 @@ def accepter_invitation(
         espace = db.get(TrainingSpace, invitation.space_id)
         role_label = "Formateur" if invitation.kind == 'trainer' else "Stagiaire"
         valid_until = espace.ends_at.strftime("%d/%m/%Y")
+    elif demande.kind == "professional":
+        from app.models.workspace import ProfessionalInvitation
+        from app.models.user import ROLE_LABELS
+        pro = db.get(ProfessionalInvitation, demande.id)
+        role_label = "Responsable d’organisation" if pro.org_admin else ROLE_LABELS[pro.role_code]
+        valid_until = "sans expiration automatique (droits révocables)"
     else:
         role_label = ", ".join(sorted(role.code for role in user.roles)) or "LECTEUR"
         valid_until = user.expires_at.strftime("%d/%m/%Y") if user.expires_at else "sans expiration"
@@ -552,7 +559,9 @@ def page_demandes(
             | func.lower(AccountRequest.last_name).like(motif)
         )
     demandes = list(db.execute(requete.limit(200)).scalars())
-    dossiers = list(db.execute(select(Company).order_by(Company.name)).scalars())
+    from app.models.workspace import Organization
+    from app.models.training import TrainingSpace
+    dossiers = list(db.execute(select(Company).join(Organization).where(Organization.kind == "legacy", Organization.is_active.is_(True), Company.is_active.is_(True), ~Company.id.in_(select(TrainingSpace.company_id))).order_by(Company.name)).scalars())
     # IAM-R07 : si une liste blanche publique est configurée, l'écran ne propose
     # que les dossiers autorisés. Le contrôle d'autorité reste dans le service
     # (`valider_demande`), donc un formulaire forgé est refusé de la même façon.

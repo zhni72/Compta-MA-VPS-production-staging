@@ -133,6 +133,10 @@ class NotAuthorized(Exception):
     """Levee lorsqu'un utilisateur n'a pas le role requis."""
 
 
+class WorkspaceConfirmationRequired(NotAuthorized):
+    """Safe message for missing or failed proof on a sensitive workspace action."""
+
+
 class TrainingConfirmationRequired(NotAuthorized):
     """An elevated pedagogical action needs recent confirmation."""
 

@@ -3,10 +3,52 @@
 <h1>Organisations et habilitations</h1>
 <p>Les droits sont attribués par dossier. Les comptes personnels et leur sécurité restent gérés par la plateforme.</p>
 {% if platform %}<p>Administration plateforme : rattachez les identités existantes à une organisation par leur identifiant, disponible dans <a href="/parametres/utilisateurs">Utilisateurs &amp; rôles</a>.</p>{% endif %}
+{% macro proof(required=true) %}
+<label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" {% if required %}required{% endif %}></label>
+<label>Code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" {% if required %}required{% endif %}></label>
+{% endmacro %}
+{% if platform and professional_enabled %}
+<section class="card"><h2>Créer une organisation professionnelle</h2>
+<form method="post" action="/parametres/espaces/professionnels"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Nom <input name="name" maxlength="180" required></label>
+<label>Type <select name="kind"><option value="enterprise">Entreprise</option><option value="cabinet">Cabinet / fiduciaire</option></select></label>
+<p>Création d’un espace vide, sans attribution de droits comptables.</p><button class="btn" type="submit">Créer l'organisation</button></form></section>
+{% endif %}
 {% for v in views %}
 <section class="card" aria-labelledby="org-{{ v.org.id }}">
 <h2 id="org-{{ v.org.id }}">{{ v.org.name }} — #{{ v.org.id }}</h2>
-{% if platform %}
+{% set pro = v.org.kind != 'legacy' %}
+{% if pro %}
+<p>{{ 'Cabinet / fiduciaire' if v.org.kind=='cabinet' else 'Entreprise' }} · {{ v.companies|length }} dossier(s) actif(s) · {{ v.archived|length }} archivé(s)</p>
+{% if professional_enabled %}
+<details><summary>Créer un dossier comptable vierge</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/dossiers">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Raison sociale <input name="name" maxlength="180" required></label>
+<label>Forme juridique <input name="legal_form" maxlength="40"></label>
+<label>ICE (15 chiffres, si disponible) <input name="ice" maxlength="15" pattern="[0-9]{15}"></label>
+<label>Identifiant fiscal <input name="fiscal_id" maxlength="20"></label><label>RC <input name="rc" maxlength="30"></label>
+<label>Ville <input name="city" maxlength="80"></label>
+<label>Date de constitution <input name="constitution" type="date"></label><label>Début d’exploitation <input name="exploitation" type="date"></label>
+<fieldset><legend>Exercices civils à ouvrir</legend>{% for y in range(current_year-1,current_year+2) %}<label><input type="checkbox" name="years" value="{{ y }}" {% if y==current_year %}checked{% endif %}> {{ y }}</label>{% endfor %}</fieldset>
+<label>Régime TVA <select name="vat_regime" required><option value="">Choisir</option><option value="mensuel">Mensuel</option><option value="trimestriel">Trimestriel</option></select></label>
+<p>Journaux standards, aucune écriture ni donnée reprise, aucun droit attribué automatiquement.</p><button class="btn">Créer le dossier</button></form></details>
+<h3>Portefeuille des dossiers</h3>
+{% for c in v.companies %}<p>{{ c.name }} — #{{ c.id }} · Actif</p><details><summary>Archiver ce dossier (sans suppression)</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/dossiers/{{ c.id }}/archiver"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ proof() }}<button class="btn">Archiver le dossier</button></form></details>{% else %}<p>Aucun dossier actif.</p>{% endfor %}
+{% for c in v.archived %}<p>{{ c.name }} — #{{ c.id }} · Archivé</p>{% endfor %}
+{% if v.companies %}<details><summary>Inviter un collaborateur dans un dossier</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/invitations">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Prénom <input name="first_name" maxlength="80" required></label><label>Nom <input name="last_name" maxlength="80" required></label><label>E-mail <input name="email" type="email" maxlength="150" required></label>
+<label>Dossier <select name="company_id" required>{% for c in v.companies %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></label>
+<label>Rôle <select name="role_code" required>{% for role in invitables %}<option value="{{ role }}">{{ role_labels[role] }}</option>{% endfor %}</select></label>
+{% if platform %}<details><summary>Confirmation uniquement pour Expert-comptable</summary>{{ proof(false) }}</details>{% endif %}<button class="btn">Envoyer l'invitation privée</button></form></details>{% endif %}
+{% if platform %}<details><summary>Inviter un responsable d’organisation</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/invitations"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="org_admin" value="true"><label>Prénom <input name="first_name" maxlength="80" required></label><label>Nom <input name="last_name" maxlength="80" required></label><label>E-mail <input name="email" type="email" maxlength="150" required></label><p>Administration organisationnelle uniquement, aucun droit comptable implicite.</p>{{ proof() }}<button class="btn">Inviter le responsable</button></form></details>{% endif %}
+<h3>Invitations privées récentes</h3>
+{% for req,inv in v.invitations %}<p>{{ req.first_name }} {{ req.last_name }} — {{ req.email }} · {{ 'Responsable' if inv.org_admin else role_labels.get(inv.role_code,inv.role_code) }} · {{ 'Compte activé' if req.created_user_id else ('Invitation émise' if req.invitation_token_hash and req.status=='invitation_emise' else 'Expirée ou révoquée') }}</p>
+{% if req.invitation_token_hash and not req.created_user_id and req.status=='invitation_emise' and (platform or (not inv.org_admin and inv.role_code in ordinary_roles)) %}<form method="post" action="/parametres/espaces/{{ v.org.id }}/invitations/{{ req.id }}/revoquer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Révoquer l'invitation</button></form>{% endif %}
+{% else %}<p>Aucune invitation.</p>{% endfor %}
+{% if platform %}<details><summary>Archiver l’organisation (sans suppression)</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/archiver"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Ferme tous les accès de l'organisation, conserve les dossiers et les travaux.</p>{{ proof() }}<button class="btn">Archiver l’organisation</button></form></details>{% endif %}
+{% endif %}
+{% endif %}
+{% if platform and (not pro or professional_enabled) %}
 <details><summary>Rattachement ou suspension organisationnelle</summary>
 <form method="post" action="/parametres/espaces/{{ v.org.id }}/membres">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -22,14 +64,13 @@
 <div class="card"><h3>{{ name }} (#{{ uid }})</h3><p>{{ email }} — {{ 'Actif' if membership.is_active else 'Suspendu' }}{% if membership.is_org_admin %} — Administration organisation{% endif %}</p>
 {% for c in v.companies %}
 <p><strong>{{ c.name }}</strong> : {{ v.roles.get((c.id,uid),[]) | sort | join(', ') or 'Aucun rôle' }}</p>
-{% if membership.is_active and uid != user.id and (platform or not membership.is_org_admin) %}
+{% if membership.is_active and uid != user.id and (platform or not membership.is_org_admin) and (not pro or professional_enabled) and (not pro or platform or ('ADMIN' not in v.roles.get((c.id,uid),[]) and 'EXPERT_COMPTABLE' not in v.roles.get((c.id,uid),[]))) %}
 <details><summary>Modifier les rôles de {{ c.name }}</summary>
 <form method="post" action="/parametres/espaces/{{ v.org.id }}/membres/{{ uid }}/roles">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="company_id" value="{{ c.id }}">
-<fieldset><legend>Rôles dans ce dossier</legend>{% for role in roles %}<label><input type="checkbox" name="codes" value="{{ role }}" {% if role in v.roles.get((c.id,uid),[]) %}checked{% endif %}> {{ role }}</label>{% endfor %}</fieldset>
+<fieldset><legend>Rôles dans ce dossier</legend>{% for role in roles if not pro or platform or role in ordinary_roles %}<label><input type="checkbox" name="codes" value="{{ role }}" {% if role in v.roles.get((c.id,uid),[]) %}checked{% endif %}> {{ role }}</label>{% endfor %}</fieldset>
 <p>Sans rôle sélectionné, les droits du dossier seront retirés.</p>
-<label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" required></label>
-<label>Code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" required></label>
+{% if not pro %}{{ proof() }}{% elif platform %}<details><summary>Confirmation uniquement pour les rôles sensibles (ADMIN / Expert-comptable)</summary>{{ proof(false) }}</details>{% endif %}
 <button type="submit" class="btn">Enregistrer les rôles</button>
 </form></details>
 {% endif %}
@@ -37,4 +78,5 @@
 {% else %}<p>Aucun membre.</p>{% endfor %}
 </section>
 {% endfor %}
+{% if archived_orgs %}<section class="card"><h2>Organisations archivées</h2>{% for org in archived_orgs %}<p>{{ org.name }} — #{{ org.id }} · Archivée (données conservées)</p>{% endfor %}</section>{% endif %}
 {% endblock %}
