@@ -151,7 +151,7 @@ def archive_dossier(db, actor_id, org_id, cid):
     users=list(db.scalars(select(User).join(CompanyRoleAssignment,CompanyRoleAssignment.user_id==User.id).where(CompanyRoleAssignment.company_id==cid).distinct()))
     c.is_active=False;db.flush()
     log_action(db,'PRO_DOSSIER_ARCHIVED','Company',cid,user_id=actor_id,company_id=cid)
-    return [(u.email,u.full_name,'Un dossier professionnel auquel vous étiez affecté est archivé. Vos autres accès sont inchangés.') for u in users]
+    return [(u.email,u.full_name,f'Le dossier {c.name} ({org.name}) est archivé. Vos autres accès sont inchangés.') for u in users]
 
 
 def archive_organization(db,actor_id,org_id):
@@ -160,4 +160,4 @@ def archive_organization(db,actor_id,org_id):
     users=list(db.scalars(select(User).join(OrganizationMembership,OrganizationMembership.user_id==User.id).where(OrganizationMembership.organization_id==org_id,OrganizationMembership.is_active.is_(True))))
     org.is_active=False;db.flush()
     log_action(db,'PRO_ORGANIZATION_ARCHIVED','Organization',org_id,user_id=actor_id,organization_id=org_id)
-    return [(u.email,u.full_name,'Une organisation professionnelle à laquelle vous étiez rattaché est archivée. Vos autres accès sont inchangés.') for u in users]
+    return [(u.email,u.full_name,f'L’organisation {org.name} est archivée. Vos autres accès sont inchangés.') for u in users]

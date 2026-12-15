@@ -37,7 +37,7 @@ from app.services.pdf_documents import (
     pdf_rapport_gestion,
 )
 
-pytestmark = pytest.mark.usefixtures("ctx")
+pytestmark = pytest.mark.usefixtures("greffe_chronologie")
 
 # --- Fichier **exact** de la recette J9 (193 octets, page vide) -------------
 PDF_193_OCTETS = (
@@ -63,7 +63,10 @@ def _cloturer(db, company, year: int) -> None:
     db.commit()
 
 
-def _dossier(db, ctx, *, date_ag: date | None = date(2026, 6, 10)) -> greffe.GreffeDeposit:
+_AG_PAR_DEFAUT = object()
+
+
+def _dossier(db, ctx, *, date_ag: date | None | object = _AG_PAR_DEFAUT) -> greffe.GreffeDeposit:
     """Dossier SARL de l'exercice de test, clos, avec date d'AG enregistrable."""
     year = ctx["year"]
     _cloturer(db, ctx["company"], year)
@@ -73,7 +76,7 @@ def _dossier(db, ctx, *, date_ag: date | None = date(2026, 6, 10)) -> greffe.Gre
         exercice=year,
         user_id=ctx["user"].id,
         forme_juridique="SARL",
-        date_ag=date_ag,
+        date_ag=ctx["greffe_date_ag"] if date_ag is _AG_PAR_DEFAUT else date_ag,
         montant_taxes=Decimal("350"),
     )
 
@@ -341,11 +344,11 @@ def test_generer_pieces_produit_rapport_et_pv_reels(db, ctx):
     # Societe sans mention d'associe unique : assemblee des associes.
     assert "assemblee generale des associes" in texte_pv.texte_normalise
     pv_unique = greffe.analyser_piece_pdf(
-        pdf_pv_ag(db, ctx["company"], depot.exercice, date_ag=date(2026, 6, 10),
+        pdf_pv_ag(db, ctx["company"], depot.exercice, date_ag=ctx["greffe_date_ag"],
                   associe_unique=True)
     )
     assert "associe unique" in pv_unique.texte_normalise
-    assert "10/06/2026" in texte_pv.texte_normalise  # date d'AG reelle
+    assert ctx["greffe_date_ag"].strftime("%d/%m/%Y") in texte_pv.texte_normalise  # date d'AG reelle
     # Les deux documents passent les controles de contenu metier.
     for code, contenu in (
         (greffe.PIECE_RAPPORT_GESTION, rapport),
@@ -366,7 +369,7 @@ def test_documents_generes_portent_les_montants_de_l_exercice(db, ctx):
         db,
         ctx["company"],
         annee,
-        date_ag=date(annee, 6, 10),
+        date_ag=ctx["greffe_date_ag"],
         date_limite=depot.date_limite_depot,
     )
     bilan = balance_sheet(db, ctx["company"].id, *year_bounds(annee))
@@ -408,7 +411,7 @@ def test_approbation_refusee_sans_date_ag(db, ctx):
     with pytest.raises(greffe.GreffeError) as erreur:
         greffe.changer_etat(db, depot, "approuve", motif="Notification")
     assert "date de l'assemblée générale" in str(erreur.value).lower()
-    depot.date_ag = date(depot.exercice, 6, 10)
+    depot.date_ag = ctx["greffe_date_ag"]
     db.commit()
     greffe.changer_etat(db, depot, "approuve", motif="Notification du greffe")
     db.commit()
@@ -430,3 +433,23 @@ def test_aucun_depot_ni_certificat_simule(db, ctx):
 
 
 
+
+
+@pytest.mark.parametrize("cas", ["cloture", "future"])
+@pytest.mark.parametrize("origine", ["dossier", "parametre"])
+def test_generation_refuse_ag_hors_chronologie(db, ctx, cas, origine):
+    """La nouvelle horloge de recette ne neutralise aucun garde-fou métier."""
+    from datetime import timedelta
+
+    date_invalide = (ctx["greffe_fin_exercice"] if cas == "cloture"
+                     else ctx["greffe_jour"] + timedelta(days=1))
+    message = "fin de l'exercice" if cas == "cloture" else "Date d'AG future"
+    depot = _dossier(db, ctx, date_ag=date_invalide) if origine == "dossier" else _dossier(db, ctx)
+    avant = depot.date_ag
+    kwargs = {"date_ag": date_invalide} if origine == "parametre" else {}
+    with pytest.raises(greffe.GreffeError, match=message):
+        greffe.generer_pieces(db, depot, company=ctx["company"], **kwargs)
+    assert depot.date_ag == avant
+    assert depot.statut == "nouveau"
+    assert not list(db.scalars(select(GreffeDocument).where(GreffeDocument.deposit_id == depot.id)))
+    assert not list(settings.greffe_racine.rglob("*.pdf"))

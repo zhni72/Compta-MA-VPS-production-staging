@@ -92,6 +92,7 @@ class Document:
     tableaux: list[Tableau] = field(default_factory=list)
     pied: str | None = None
     filigrane: str | None = None  # ex. « BROUILLON »
+    logo_png: bytes | None = None  # PNG local, validé par le service appelant
 
 
 def moteur_disponible() -> str:
@@ -131,7 +132,9 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
+    from reportlab.lib.utils import simpleSplit
     from reportlab.platypus import (
+        Image,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
@@ -150,7 +153,16 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
     style_cellule = ParagraphStyle("cellule", parent=feuille["Normal"], fontSize=8)
     gris = colors.HexColor("#777777")
 
-    flux: list = [Paragraph(texte_pdf(document.titre), style_titre)]
+    flux: list = []
+    if document.logo_png:
+        # Preserve aspect ratio; a bounded logo cannot overwrite legal text.
+        logo = Image(BytesIO(document.logo_png))
+        ratio = min(42 * mm / logo.imageWidth, 18 * mm / logo.imageHeight)
+        logo.drawWidth = logo.imageWidth * ratio
+        logo.drawHeight = logo.imageHeight * ratio
+        logo.hAlign = "LEFT"
+        flux.extend([logo, Spacer(1, 2 * mm)])
+    flux.append(Paragraph(texte_pdf(document.titre), style_titre))
     if document.sous_titre:
         flux.append(Paragraph(texte_pdf(document.sous_titre), style_secondaire))
     for ligne in document.entete:
@@ -208,6 +220,8 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
         if numero < len(document.tableaux) - 1:
             flux.append(Spacer(1, 4 * mm))
 
+    footer_lines = simpleSplit(texte_pdf(document.pied), "Helvetica", 7, A4[0] - 55 * mm) if document.pied else []
+
     def decorer(canvas, doc):  # noqa: ANN001
         """Filigrane (brouillon) et pied de page sur chaque page."""
         canvas.saveState()
@@ -217,10 +231,12 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
             canvas.translate(A4[0] / 2, A4[1] / 2)
             canvas.rotate(45)
             canvas.drawCentredString(0, 0, texte_pdf(document.filigrane))
+        canvas.restoreState()
+        canvas.saveState()
         canvas.setFont("Helvetica", 7)
         canvas.setFillColor(gris)
-        if document.pied:
-            canvas.drawString(15 * mm, 10 * mm, texte_pdf(document.pied))
+        for index, line in enumerate(reversed(footer_lines)):
+            canvas.drawString(15 * mm, 10 * mm + index * 9, line)
         canvas.drawRightString(A4[0] - 15 * mm, 10 * mm, f"page {doc.page}")
         canvas.restoreState()
 
@@ -231,12 +247,10 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
         leftMargin=15 * mm,
         rightMargin=15 * mm,
         topMargin=15 * mm,
-        bottomMargin=18 * mm,
+        bottomMargin=max(18 * mm, 14 * mm + max(0, len(footer_lines) - 1) * 9),
         title=document.titre,
-        onFirstPage=decorer,
-        onLaterPages=decorer,
     )
-    gabarit.build(flux)
+    gabarit.build(flux, onFirstPage=decorer, onLaterPages=decorer)
     pdf = tampon.getvalue()
     if taille_max:
         controle_taille_pdf(pdf, taille_max)

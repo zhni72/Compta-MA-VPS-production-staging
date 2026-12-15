@@ -11,7 +11,6 @@ from app.services import training as tr
 from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE
 from app.core.security import decode_token
 from datetime import timedelta
-from urllib.parse import urlencode
 import logging
 
 logger = logging.getLogger("lacompta.training")
@@ -149,7 +148,8 @@ def _mutate(db, call, destination, success, notice=None):
             level='warning';success+=' Notification enregistrée ; expédition non confirmée.'
     if failed:
         level='warning';success+=' Certaines notifications n’ont pas pu être mises en file.'
-    return RedirectResponse(destination+'?'+urlencode({'msg':success,'level':level}), status_code=303)
+    from app.web.notifications import notice_redirect
+    return notice_redirect(destination, success, level)
 
 
 @router.get('/formation', response_class=HTMLResponse)
@@ -176,7 +176,16 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
     years = {}
     for cid, year in db.execute(select(FiscalYear.company_id, FiscalYear.year).where(FiscalYear.company_id.in_([x.company_id for x in spaces])).order_by(FiscalYear.year)):
         years.setdefault(cid, []).append(year)
-    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status)
+    active_learners = {s.id: sum(m.kind == "learner" and bool(tr.effective_roles(db, m.user_id, s.company_id)) for m, _ in members.get(s.id, [])) for s in spaces} if platform else {}
+    training_summary = {}
+    if not platform:
+        for space in spaces:
+            try:
+                training_summary[space.id] = tr.activity_summary(db, user.id, space.id)
+            except tr.TrainingDenied:
+                continue
+        spaces = [space for space in spaces if space.id in training_summary]
+    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,active_learners=active_learners,training_summary=training_summary)
 
 
 @router.post('/formation/espaces')

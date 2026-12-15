@@ -71,13 +71,8 @@ def _utcnow():
 
 
 def _rediriger(path: str, msg: str = "", level: str = "success") -> RedirectResponse:
-    from urllib.parse import urlencode
-
-    cible = path
-    if msg:
-        separateur = "&" if "?" in path else "?"
-        cible = f"{path}{separateur}{urlencode({'msg': msg, 'level': level})}"
-    return RedirectResponse(cible, status_code=303)
+    from app.web.notifications import notice_redirect
+    return notice_redirect(path, msg, level)
 
 
 def _destination_sure(next: str | None) -> str:

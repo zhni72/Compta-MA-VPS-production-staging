@@ -124,6 +124,31 @@ def ctx(db: Session) -> dict:
     return {"company": company, "user": user, "year": TEST_YEAR}
 
 
+
+@pytest.fixture()
+def greffe_chronologie(db, ctx, monkeypatch):
+    """Horloge métier isolée, indépendante de la date système, sur demande."""
+    from datetime import date, timedelta
+    from app.services import greffe
+    from app.services.accounting import get_fiscal_year
+
+    exercice = get_fiscal_year(db, ctx["company"].id, ctx["year"])
+    fin = exercice.end_date or date(ctx["year"], 12, 31)
+    ag = fin + timedelta(days=30)
+    jour = ag + timedelta(days=5)
+
+    class Horloge(date):
+        @classmethod
+        def today(cls):
+            return cls(jour.year, jour.month, jour.day)
+
+    monkeypatch.setattr(greffe, "date", Horloge)
+    ctx["greffe_fin_exercice"] = fin
+    ctx["greffe_date_ag"] = ag
+    ctx["greffe_jour"] = jour
+    return ctx
+
+
 def _envelopper_csrf(test_client):
     """Simule un navigateur conforme (LAC-IAM-01, CSRF synchroniseur).
 

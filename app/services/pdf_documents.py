@@ -973,6 +973,37 @@ def nom_fichier_pdf(prefixe: str, *elements: object) -> str:
     return f"{propre}.pdf"
 
 
+def _logo_emetteur_facture(db: Session, company: Company, invoice: Invoice) -> bytes | None:
+    """Local company logo only, for documents issued by that company.
+
+    Both HTTP callers authorize invoice.company_id before invoking pdf_facture.
+    No actor-supplied logo ID, cabinet fallback, external URL or file path.
+    Keep historical invoices printable if a stored image is unreadable.
+    """
+    if invoice.invoice_type != "vente" or not company.is_active:
+        return None
+    from sqlalchemy import select
+    from app.models.workspace import CompanyLogo, Organization
+    from app.models.training import TrainingSpace
+    from app.services import branding
+
+    org = db.get(Organization, company.organization_id)
+    if not org or not org.is_active or org.kind not in ("enterprise", "cabinet"):
+        return None
+    if db.scalar(select(TrainingSpace.id).where(TrainingSpace.company_id == company.id)) is not None:
+        return None
+    row = db.get(CompanyLogo, company.id)
+    if row is None:
+        return None
+    try:
+        return branding.sanitize(row.png)
+    except branding.LogoInvalid:
+        # A damaged optional logo must not prevent an otherwise valid invoice.
+        import logging
+        logging.getLogger(__name__).warning("Logo facture invalide : dossier %s", company.id)
+        return None
+
+
 def pdf_facture(db: Session, invoice: Invoice, *, duplicata: bool = False) -> bytes:
     """Facture PDF avec les mentions obligatoires (CGI art. 145).
 
@@ -1134,6 +1165,7 @@ def pdf_facture(db: Session, invoice: Invoice, *, duplicata: bool = False) -> by
             "Document genere par Compta MA - conservation obligatoire 10 ans (CGNC / CGI)."
         ),
         filigrane=filigrane,
+        logo_png=_logo_emetteur_facture(db, company, invoice),
     )
     return rendre_pdf(document)
 

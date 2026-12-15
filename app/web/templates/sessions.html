@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Mes sessions</h1>
+    <h1>Mes sessions</h1><p>Horaires du Maroc (Africa/Casablanca). L’adresse réseau est celle observée par le serveur ; derrière un proxy ou un tunnel elle peut être une adresse intermédiaire.</p>
     <div class="breadcrumb"><a href="/">Accueil</a> &middot; Sécurité</div>
   </div>
 </div>
@@ -13,14 +13,14 @@
   <div class="body tight table-wrap">
     <table class="data">
       <thead>
-        <tr><th>Ouverte le</th><th>Dernière activité</th><th>Expire le</th><th>Adresse IP</th><th class="center">MFA</th><th></th></tr>
+        <tr><th>Ouverte le</th><th>Dernière activité</th><th>Expire le</th><th>Adresse réseau observée</th><th class="center">MFA</th><th></th></tr>
       </thead>
       <tbody>
         {% for s in sessions %}
         <tr>
-          <td>{{ s.created_at.strftime('%d/%m/%Y %H:%M') }}</td>
-          <td>{{ s.last_seen_at.strftime('%d/%m/%Y %H:%M') }}</td>
-          <td>{{ s.absolute_expires_at.strftime('%d/%m/%Y %H:%M') }}</td>
+          <td>{{ s.created_at | casablanca_datetime }}</td>
+          <td>{{ s.last_seen_at | casablanca_datetime }}</td>
+          <td>{{ s.absolute_expires_at | casablanca_datetime }}</td>
           <td class="code">{{ s.ip or '—' }}</td>
           <td class="center">{{ 'Oui' if s.mfa_passed else 'Non' }}</td>
           <td>

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
 
 from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse
@@ -80,6 +82,14 @@ def format_quantity(value: Any) -> str:
     return texte.replace(",", " ").replace(".", ",") or "0"
 
 
+def format_casablanca(value):
+    if value is None:
+        return "—"
+    utc = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return utc.astimezone(ZoneInfo("Africa/Casablanca")).strftime("%d/%m/%Y %H:%M %Z")
+
+
+templates.env.filters["casablanca_datetime"] = format_casablanca
 templates.env.filters["money"] = format_money
 templates.env.filters["amount"] = format_amount
 templates.env.filters["date_fr"] = format_date
@@ -131,6 +141,14 @@ class NotAuthenticated(Exception):
 
 class NotAuthorized(Exception):
     """Levee lorsqu'un utilisateur n'a pas le role requis."""
+
+
+class NoAccessibleCompany(NotAuthorized):
+    """No accounting dossier is currently accessible to the authenticated user."""
+
+
+class DossierSelectionDenied(NotAuthorized):
+    """The requested dossier is outside the current authorization scope."""
 
 
 class WorkspaceConfirmationRequired(NotAuthorized):
@@ -188,6 +206,8 @@ def logout_user(response: HTMLResponse, db: Session, token: str | None = None) -
             revoke_session(db, str(payload["jti"]), "logout")
     response.delete_cookie(SESSION_COOKIE)
     response.delete_cookie(COMPANY_COOKIE)
+    from app.web.read_period import COOKIE as READ_PERIOD_COOKIE
+    response.delete_cookie(READ_PERIOD_COOKIE)
 
 
 def get_web_user(request: Request, db: Session = Depends(get_db)) -> User:
@@ -205,6 +225,7 @@ def get_web_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise MustEnroll() from exc
     except SessionRefused as exc:
         raise NotAuthenticated() from exc
+    request.state.verified_identity = SimpleNamespace(id=user.id, full_name=user.full_name)
     return user
 
 
@@ -261,6 +282,7 @@ def get_enrollment_user(request: Request, db: Session = Depends(get_db)) -> User
         raise NotAuthenticated() from exc
     try:
         user, _ = validate_session(db, payload)
+        request.state.verified_identity = SimpleNamespace(id=user.id, full_name=user.full_name)
     except MustEnrollMfa:
         try:
             user_id = int((payload or {}).get("sub", 0))
@@ -287,12 +309,14 @@ def get_web_company(
         if wanted in assigned:
             return db.get(Company, wanted)
     if cookie:
-        raise NotAuthorized()
+        if not assigned:
+            raise NoAccessibleCompany()
+        raise DossierSelectionDenied()
     if assigned:
         return db.get(Company, min(assigned))
     if is_platform_admin(db, user.id):
         return None
-    raise NotAuthorized()
+    raise NoAccessibleCompany()
 
 
 def get_personal_company(
@@ -501,10 +525,50 @@ def render(
     **context: Any,
 ) -> HTMLResponse:
     """Rend un gabarit avec le contexte commun (utilisateur, dossier, messages)."""
-    message = context.pop("msg", None) or request.query_params.get("msg")
-    level = context.pop("level", None) or request.query_params.get("level", "success")
+    from app.web.notifications import read_notice
+    notice, notice_level = read_notice(request)
+    message = context.pop("msg", None)
+    level = context.pop("level", None) or ("success" if message else notice_level)
+    message = message or notice
+    if level not in {"success", "info", "warning", "error"}:
+        level = "info"
     from app.services.workspace_admin import managed_organizations
-    workspace_admin = bool(user is not None and object_session(user) is not None and (is_platform_admin(object_session(user), user.id) or managed_organizations(object_session(user), user.id)))
+    from app.models import FiscalYear
+    from app.services.training import visible_spaces
+    db = object_session(user) if isinstance(user, User) else None
+    authenticated = bool(db is not None and context.get("personal_menu_available", True))
+    platform = bool(authenticated and is_platform_admin(db, user.id))
+    managed = managed_organizations(db, user.id) if authenticated else []
+    workspace_admin = bool(platform or managed)
+    roles = effective_roles(db, user.id, company.id) if authenticated and company is not None else ()
+    dossiers = []
+    fiscal_years = []
+    if authenticated:
+        dossiers = list(db.scalars(select(Company).where(Company.id.in_(accessible_company_ids(db, user.id))).order_by(Company.name)))
+        if roles:
+            fiscal_years = list(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id == company.id).order_by(FiscalYear.year.desc())))
+    from app.web.read_period import preferred_year
+    workspace_preference = preferred_year(request, db, company, fiscal_years) if fiscal_years else None
+    formation_available = bool(authenticated and settings.is_demo and (platform or visible_spaces(db, user.id)))
+    organization_label = None
+    organization_logo = None
+    company_logo = None
+    company_logo_edit = False
+    if authenticated:
+        from app.models.workspace import Organization, OrganizationLogo, CompanyLogo
+        org = db.get(Organization, company.organization_id) if roles else (managed[0] if len(managed) == 1 else None)
+        if org is not None and org.kind in ('enterprise', 'cabinet'):
+            organization_label = org.name
+            if db.scalar(select(OrganizationLogo.organization_id).where(OrganizationLogo.organization_id == org.id)) is not None:
+                organization_logo = f'/branding/organization/{org.id}.png'
+        if roles and org is not None and org.kind in ('enterprise', 'cabinet'):
+            if db.scalar(select(CompanyLogo.company_id).where(CompanyLogo.company_id == company.id)) is not None:
+                company_logo = f'/branding/company/{company.id}.png'
+            company_logo_edit = bool((settings.is_demo or settings.environment == 'test') and (platform or can_access(db, user.id, company.id, 'ADMIN', 'EXPERT_COMPTABLE')))
+    # Error handler may run after dependency teardown. Display only the verified name,
+    # never infer roles or access to a dossier from a cookie or an error target.
+    if user is None and template == "erreur.html":
+        user = getattr(request.state, "verified_identity", None)
     return templates.TemplateResponse(
         request,
         template,
@@ -518,9 +582,20 @@ def render(
             "devise": settings.currency,
             "user": user,
             "workspace_admin": workspace_admin,
-            "workspace_platform_admin": bool(user is not None and object_session(user) is not None and is_platform_admin(object_session(user), user.id)),
-            "workspace_role_codes": effective_roles(object_session(user), user.id, company.id) if user is not None and company is not None and object_session(user) is not None else (),
-            "can_web_action": lambda u, action: _template_action(u, action, company),
+            "workspace_platform_admin": platform,
+            "workspace_role_codes": roles,
+            "workspace_org_manager": bool(managed and not platform),
+            "workspace_dossiers": dossiers,
+            "workspace_years": fiscal_years,
+            "workspace_preference": workspace_preference,
+            "workspace_read_year": getattr(request.state, "read_year", None),
+            "organization_label": organization_label,
+            "organization_logo": organization_logo,
+            "company_logo": company_logo,
+            "company_logo_edit": company_logo_edit,
+            "workspace_formation_available": formation_available,
+            "workspace_accounting_available": bool(roles),
+            "can_web_action": lambda u, action: authenticated and _template_action(u, action, company),
             "company": company,
             "title": title,
             "active": active,

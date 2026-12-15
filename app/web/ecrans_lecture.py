@@ -51,6 +51,7 @@ from app.services import etats_synthese
 from app.services import reporting
 from app.services import stocks as magasin
 from app.services.reporting import year_bounds
+from app.web.read_period import read_year
 from app.web.deps import get_web_company, get_web_user, render
 
 router = APIRouter(include_in_schema=False)
@@ -59,7 +60,8 @@ router = APIRouter(include_in_schema=False)
 def _societe(company: Company | None) -> RedirectResponse | None:
     """Sans societe, aucune donnee : retour a la creation du dossier."""
     if company is None:
-        return RedirectResponse("/parametres/societe?msg=Société requise", status_code=303)
+        from app.web.notifications import notice_redirect
+        return notice_redirect("/parametres/societe", "Société requise", "warning")
     return None
 
 
@@ -144,7 +146,7 @@ def page_esg(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     debut, fin = year_bounds(exercice)
     esg = etats_synthese.etat_soldes_gestion(db, company.id, debut, fin)
     caf = etats_synthese.capacite_autofinancement(
@@ -228,7 +230,7 @@ def page_etic(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     debut, fin = year_bounds(exercice)
     etic = etats_synthese.notes_etic(db, company.id, debut, fin)
     tableaux: list[dict] = []
@@ -324,7 +326,7 @@ def page_financement(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     financement = etats_synthese.tableau_financement(db, company.id, exercice)
     masses_n = financement["masses_n"]
     masses_n_1 = financement["masses_n_1"]
@@ -549,7 +551,7 @@ def page_provisions_stock(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     etat = magasin.etat_provisions(db, company.id, exercice)
     return _page(
         request,
@@ -611,7 +613,7 @@ def page_a_nouveaux(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     controle = cloture.controle_a_nouveaux(db, company, exercice)
     precedent = cloture.controle_a_nouveaux(db, company, exercice - 1)
     # UI01 : etat d'ouverture explicite (equilibree / desequilibree / absente /
@@ -854,7 +856,7 @@ def page_integrite(
     redirection = _societe(company)
     if redirection is not None:
         return redirection
-    exercice = _exercice(company, db, year)
+    exercice = read_year(request, db, company, year, _exercice(company, db, None))
     debut, fin = year_bounds(exercice)
     chainage = piste.verifier_chainage(db, company.id)
     bilan = reporting.balance_sheet(db, company.id, debut, fin)

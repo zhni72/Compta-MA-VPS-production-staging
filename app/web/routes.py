@@ -149,6 +149,8 @@ from app.web.deps import (
     safe_internal_destination,
 )
 
+from app.web.read_period import COOKIE as READ_PERIOD_COOKIE, preference_cookie, read_year
+
 router = APIRouter(tags=["interface"])
 
 
@@ -156,11 +158,8 @@ router = APIRouter(tags=["interface"])
 # Aides
 # ---------------------------------------------------------------------------
 def redirect_to(path: str, msg: str = "", level: str = "success") -> RedirectResponse:
-    """Redirection (POST -> GET) avec message affiche une seule fois."""
-    if msg:
-        separateur = "&" if "?" in path else "?"
-        path = f"{path}{separateur}{urlencode({'msg': msg, 'level': level})}"
-    return RedirectResponse(path, status_code=303)
+    from app.web.notifications import notice_redirect
+    return notice_redirect(path, msg, level)
 
 
 def tiers_map(db: Session, company_id: int) -> dict[int, str]:
@@ -376,7 +375,7 @@ def tableau_de_bord(
         if is_platform_admin(db, user.id):
             return RedirectResponse('/parametres/espaces', status_code=303)
         raise NotAuthorized()
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin = year_bounds(exercice)
 
     cpc = income_statement(db, company.id, debut, fin)
@@ -1240,7 +1239,7 @@ def page_balance(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     balance = balance_generale(db, company.id, debut, fin, prefix=prefix or None)
     par_classe: dict[int, dict] = {}
@@ -1291,7 +1290,7 @@ def page_grand_livre(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     livre = (
         grand_livre(db, company.id, account_number.strip(), debut, fin)
@@ -1330,7 +1329,7 @@ def page_cpc(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     # ANO-DEMO-005 : CPC detaille (meme moteur que le PDF : resultat avant
     # impot, impot sur les resultats, resultat net, comparatif N-1).
@@ -1361,7 +1360,7 @@ def page_bilan(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     # ANO-DEMO-003 : l'ecran utilise le moteur officiel `bilan_normal` (brut /
     # amortissements et provisions / net), identique au PDF — les comptes 28x,
@@ -1398,7 +1397,7 @@ def page_journal(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     debut, fin, libelle = _periode_etats(exercice, month, quarter)
     lignes = journal_entries(
         db, company.id, debut, fin, journal_code=journal_code or None
@@ -1440,7 +1439,7 @@ def page_tva(
 ) -> HTMLResponse:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    exercice = year or current_year(company, db)
+    exercice = read_year(request, db, company, year, current_year(company, db))
     # Par défaut : période en cours selon le régime déclaratif de la société
     # (source unique `current_vat_period`, ANO-DEMO-001).
     if not month and not quarter:
@@ -1530,7 +1529,7 @@ def page_tva_edi(
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     debut, fin, libelle, exercice, month, quarter = _periode_edi(
-        company, year, month, quarter
+        company, read_year(request, db, company, year, date.today().year), month, quarter
     )
     regime = regime_code(company)
     periode = int(month or quarter or 0)
@@ -1578,6 +1577,7 @@ def page_tva_edi(
 
 @router.get("/tva/edi/xml")
 def telecharger_tva_edi(
+    request: Request,
     year: int | None = Query(default=None),
     month: str = Query(default=""),
     quarter: str = Query(default=""),
@@ -1593,7 +1593,7 @@ def telecharger_tva_edi(
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
     debut, fin, libelle, exercice, month, quarter = _periode_edi(
-        company, year, month, quarter
+        company, read_year(request, db, company, year, date.today().year), month, quarter
     )
     regime = regime_code(company)
     periode = int(month or quarter or 0)
@@ -1634,12 +1634,23 @@ def telecharger_tva_edi(
 # ---------------------------------------------------------------------------
 # Parametres : societe, exercices, utilisateurs
 # ---------------------------------------------------------------------------
-@router.post("/workspace/dossier")
-def choisir_dossier(company_id: int = Form(...), user: User = Depends(get_web_user), db: Session = Depends(get_db)):
-    if company_id not in accessible_company_ids(db, user.id):
+@router.post("/workspace/exercice")
+def choisir_exercice(request: Request, year: int = Form(...), user: User = Depends(get_web_user), company: Company | None = Depends(get_web_company), db: Session = Depends(get_db)):
+    if company is None or selected_fiscal_year(db, company, year) is None:
         raise NotAuthorized()
-    response = RedirectResponse("/parametres/societe", status_code=303)
+    response = RedirectResponse(f"/?year={year}", status_code=303)
+    response.set_cookie(READ_PERIOD_COOKIE, preference_cookie(request, company.id, year), httponly=True, samesite="lax", secure=not settings.debug)
+    return response
+
+
+@router.post("/workspace/dossier")
+def choisir_dossier(company_id: int = Form(...), destination: str = Form("societe"), user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    if company_id not in accessible_company_ids(db, user.id):
+        from app.web.deps import DossierSelectionDenied
+        raise DossierSelectionDenied()
+    response = RedirectResponse("/" if destination == "dashboard" else "/parametres/societe", status_code=303)
     response.set_cookie(COMPANY_COOKIE, str(company_id), httponly=True, samesite="lax", secure=not settings.debug)
+    response.delete_cookie(READ_PERIOD_COOKIE)
     return response
 
 
@@ -2175,6 +2186,7 @@ def _societe_pdf(company: Company | None):
 
 @router.get("/etats/bordereau-greffe/pdf")
 def telecharger_bordereau_greffe(
+    request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -2184,7 +2196,7 @@ def telecharger_bordereau_greffe(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     pdf = documents_pdf.pdf_bordereau_greffe(db, company, exercice)
     return _reponse_pdf(
         pdf,
@@ -2194,6 +2206,7 @@ def telecharger_bordereau_greffe(
 
 @router.get("/etats/{etat}/pdf")
 def telecharger_etat_pdf(
+    request: Request,
     etat: str,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
@@ -2204,7 +2217,7 @@ def telecharger_etat_pdf(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     generateurs = {
         "bilan": documents_pdf.pdf_bilan_synthese,
         "bilan-detaille": documents_pdf.pdf_bilan_detaille,
@@ -2257,6 +2270,7 @@ def telecharger_facture_pdf(
 
 @router.get("/tva/edi/bordereau/pdf")
 def telecharger_bordereau_tva(
+    request: Request,
     year: int | None = Query(default=None),
     month: str = Query(default=""),
     quarter: str = Query(default=""),
@@ -2269,7 +2283,7 @@ def telecharger_bordereau_tva(
     if redirection is not None:
         return redirection
     debut, fin, libelle, exercice, month, quarter = _periode_edi(
-        company, year, month, quarter
+        company, read_year(request, db, company, year, date.today().year), month, quarter
     )
     try:
         pdf = documents_pdf.pdf_bordereau_tva(
@@ -2324,7 +2338,7 @@ def page_immobilisations(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     fiches = immobilisations.list_assets(db, company.id, statut=statut or None)
     etat = immobilisations.etat_immobilisations(db, company.id, exercice)
     controles = immobilisations.controles_immobilisations(db, company.id, exercice)
@@ -2364,7 +2378,7 @@ def page_etats_immobilisations(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     return render(
         request,
         "immobilisations_etats.html",
@@ -2387,6 +2401,7 @@ def page_etats_immobilisations(
 
 @router.get("/immobilisations/etat/pdf")
 def telecharger_etat_immobilisations(
+    request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -2396,7 +2411,7 @@ def telecharger_etat_immobilisations(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     pdf = documents_pdf.pdf_etat_immobilisations(db, company, exercice)
     return _reponse_pdf(
         pdf, documents_pdf.nom_fichier_pdf("Etat_immobilisations", exercice, company.name)
@@ -2405,6 +2420,7 @@ def telecharger_etat_immobilisations(
 
 @router.get("/immobilisations/cessions/pdf")
 def telecharger_tableau_cessions(
+    request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -2414,7 +2430,7 @@ def telecharger_tableau_cessions(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     pdf = documents_pdf.pdf_tableau_cessions(db, company, exercice)
     return _reponse_pdf(
         pdf, documents_pdf.nom_fichier_pdf("Cessions", exercice, company.name)
@@ -3332,7 +3348,7 @@ def page_stocks(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     return render(
         request,
         "stocks_liste.html",
@@ -3475,7 +3491,7 @@ def page_greffe(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     depot = depot_greffe.depot_par_exercice(db, company.id, exercice)
     return render(
         request,
@@ -3920,7 +3936,7 @@ def page_paie(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     periode = periode or f"{exercice}-01"
     run = paie.get_run(db, company.id, periode)
     try:
@@ -4108,6 +4124,7 @@ def bulletin_pdf_web(
 
 @router.get("/paie/dts.xml")
 def dts_xml_web(
+    request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -4117,7 +4134,7 @@ def dts_xml_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     try:
         modele = edi_dts.construire_dts(db, company, exercice)
         xml = edi_dts.build_dts_xml(modele)
@@ -4136,6 +4153,7 @@ def dts_xml_web(
 
 @router.get("/paie/dts.pdf")
 def dts_pdf_web(
+    request: Request,
     year: int | None = Query(default=None),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
@@ -4145,7 +4163,7 @@ def dts_pdf_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     try:
         modele = edi_dts.construire_dts(db, company, exercice)
     except edi_dts.DtsError as exc:
@@ -4198,7 +4216,7 @@ def page_liasse(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     modele_choisi = modele or liasse_edi.MODELE_PAR_DEFAUT
     dossier = None
     production = None
@@ -4320,6 +4338,7 @@ def liasse_depot_web(
 
 @router.get("/etats/liasse.xml")
 def liasse_xml_web(
+    request: Request,
     year: int | None = Query(default=None),
     modele: str = Query(default=""),
     user: User = Depends(get_web_user),
@@ -4330,7 +4349,7 @@ def liasse_xml_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     modele_choisi = modele or liasse_edi.MODELE_PAR_DEFAUT
     try:
         production = liasse_edi.produire_liasse_xml(
@@ -4351,6 +4370,7 @@ def liasse_xml_web(
 
 @router.get("/etats/liasse-efi.csv")
 def liasse_efi_csv_web(
+    request: Request,
     year: int | None = Query(default=None),
     modele: str = Query(default=""),
     user: User = Depends(get_web_user),
@@ -4361,7 +4381,7 @@ def liasse_efi_csv_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = year or date.today().year
+    exercice = read_year(request, db, company, year, date.today().year)
     modele_choisi = modele or liasse_edi.MODELE_PAR_DEFAUT
     try:
         liasse = liasse_edi.dossier_liasse(db, company, exercice, modele=modele_choisi)[

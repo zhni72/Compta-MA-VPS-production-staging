@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block page_title %}{{ title }}{% endblock %} — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/workspace04.css">
+  <link rel="icon" href="/static/brand/symbole-lacompta.png" type="image/png">
   {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
   <style>
-    .personal-menu { position: relative; color: #fff; flex: 0 0 auto; }
+    .personal-menu { position: relative; color: #142D4E; flex: 0 0 auto; }
     .personal-menu > summary { display: flex; align-items: center; gap: .5rem; cursor: pointer; padding: .4rem .6rem; border: 1px solid transparent; border-radius: 5px; list-style: none; }
     .personal-menu > summary::-webkit-details-marker { display: none; }
-    .personal-menu > summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    .personal-menu > summary:focus-visible { outline: 2px solid #087F78; outline-offset: 2px; }
     .personal-menu[open] > summary { border-color: #92b2c6; }
     .personal-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1100; width: min(280px, calc(100vw - 24px)); padding: 6px; background: #fff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 42, 61, .18); }
     #personal-menu > .personal-menu-panel a, #personal-menu > .personal-menu-panel button { display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 4px; background: transparent !important; color: #142d4e !important; -webkit-text-fill-color: currentColor !important; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
@@ -20,28 +22,46 @@
     .personal-menu-panel form { margin: 4px 0 0; padding-top: 4px; border-top: 1px solid #e2e8f0; }
     .personal-menu-panel .personal-divider { border-top: 1px solid #e2e8f0; margin: 4px 0; }
     @media (max-width: 640px) { .personal-menu > summary { max-width: 45vw; } .personal-menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .personal-menu > summary .badge { display: none; } .personal-menu-panel { position: fixed; top: auto; right: 12px; } }
+    @media (max-width: 768px) { body.nav-open .sidebar { transition-property: transform; } }
   </style>
   {% block head_extra %}{% endblock %}
 </head>
 <body>
+<a class="skip-link" href="#main-content">Aller au contenu principal</a>
 <header class="topbar">
   <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="main-nav" aria-label="Ouvrir le menu de navigation">☰</button>
-  <div class="brand"><span class="logo">CM</span>{{ app_name }}</div>
-  <div class="dossier">
-    Dossier : <strong>{{ company.name if company else "aucun" }}</strong>
-    {% if company and company.ice %}· ICE {{ company.ice }}{% endif %}
-    {% if company %}· <span class="badge badge-blue">TVA {{ company.vat_regime }}</span>{% endif %}
-    {% if is_demo %}· <span class="badge badge-orange">Données fictives — formation</span>{% endif %}
+  <a class="brand lac-brand" href="/" aria-label="LACOMPTA — accueil"><img src="/static/brand/symbole-lacompta.png" alt="" width="38" height="32"><span>lacompta<span class="brand-suffix">.ma</span></span></a>
+  <div class="ws-header-actions">
+  <span class="ws-product-label">Espace professionnel</span>
   </div>
+  {% if workspace_dossiers or workspace_years or organization_label %}<button type="button" class="btn ws-context-toggle" aria-label="Afficher ou masquer le contexte comptable" aria-controls="ws-context" aria-expanded="true" hidden><span class="ws-context-caption">{{ company.name if company else (organization_label or "Choisir un dossier") }}{% if workspace_read_year %} · {{ workspace_read_year }}{% endif %}</span><span aria-hidden="true">⌄</span></button>
+  <div class="ws-context" id="ws-context">
+  {% if organization_label %}<div class="brand-context">{% if organization_logo %}<img class="tenant-logo" src="{{ organization_logo }}" alt="">{% endif %}<span>{{ organization_label }}</span></div>{% endif %}
+  {% if workspace_dossiers %}
+  <form method="post" action="/workspace/dossier" class="context-picker">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="destination" value="dashboard">
+    <label for="global-company">{% if company %}Dossier actif{% else %}Dossier comptable{% endif %}</label>{% if company_logo %}<img class="tenant-logo" src="{{ company_logo }}" alt="">{% endif %}
+    <select id="global-company" name="company_id" required>
+      {% if not company %}<option value="" selected disabled>Choisir un dossier</option>{% endif %}
+      {% for d in workspace_dossiers %}<option value="{{ d.id }}" {% if company and d.id == company.id %}selected{% endif %}>{{ d.name }}</option>{% endfor %}
+    </select><button class="btn btn-small" type="submit">Ouvrir</button>
+  </form>
+  {% endif %}
+  {% if workspace_years %}<form action="/workspace/exercice" method="post" class="context-picker year-picker">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="global-year">Exercice de consultation</label><select id="global-year" name="year" required>{% if not workspace_preference %}<option value="" selected disabled>Choisir</option>{% endif %}{% for y in workspace_years %}<option value="{{ y }}" {% if workspace_preference == y %}selected{% endif %}>{{ y }}</option>{% endfor %}</select><button class="btn btn-small" type="submit">Appliquer</button>
+  </form>{% endif %}
+  </div>{% endif %}
   <div class="spacer"></div>
   <div class="user">
     {% if user %}
-      {% set codes_roles = workspace_role_codes | list %}
+      {% set codes_roles = workspace_role_codes | sort | list %}
       {% if personal_menu_available is not defined or personal_menu_available %}
       <details class="personal-menu" id="personal-menu">
         <summary aria-label="Menu personnel de {{ user.full_name }}">
-          <span class="personal-menu-name">{{ user.full_name }}</span>
-          {% if workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% elif codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
+          <span class="ws-avatar" aria-hidden="true">{{ (user.full_name or "U")[:1]|upper }}</span><span class="personal-menu-name">{{ user.full_name }}</span>
+          {% if workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% elif workspace_org_manager %}<span class="badge badge-blue">Responsable d’organisation</span>{% elif codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
           <span aria-hidden="true">▾</span>
         </summary>
         <nav class="personal-menu-panel" aria-label="Espace personnel">
@@ -73,102 +93,109 @@
 <div class="layout">
   <nav class="sidebar" id="main-nav" aria-label="Navigation principale">
     <button type="button" class="nav-close" aria-controls="main-nav">Fermer le menu<span aria-hidden="true"> ✕</span></button>
-    <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}"><span class="ico">▦</span>Tableau de bord</a>
-    {% if is_demo and user %}<a href="/formation" class="{{ 'active' if active == 'formation' }}">Formation</a>{% endif %}
+    <p class="ws-nav-label">Espace de travail</p>
+    <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}" {% if active == 'tableau-de-bord' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Tableau de bord</a>
+    {% if workspace_formation_available %}<a href="/formation" class="{{ 'active' if active == 'formation' }}" {% if active == 'formation' %}aria-current="page"{% endif %}>Formation</a>{% endif %}
 
+    {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}" {% if active == 'espaces' %}aria-current="page"{% endif %}>Organisations &amp; habilitations</a>{% endif %}
+    {% if workspace_accounting_available %}
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-commerce">Commerce<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-commerce">
-      <a href="/tiers" class="{{ 'active' if active == 'tiers' }}"><span class="ico">👥</span>Clients &amp; fournisseurs</a>
-      <a href="/factures?type=vente" class="{{ 'active' if active == 'ventes' }}"><span class="ico">📄</span>Factures de vente</a>
-      <a href="/factures?type=achat" class="{{ 'active' if active == 'achats' }}"><span class="ico">📥</span>Factures d'achat</a>
-      <a href="/reglements" class="{{ 'active' if active == 'reglements' }}"><span class="ico">💰</span>Règlements</a>
+      <a href="/tiers" class="{{ 'active' if active == 'tiers' }}" {% if active == 'tiers' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-4 M16 3a4 4 0 0 1 0 8"/></svg>Clients &amp; fournisseurs</a>
+      <a href="/factures?type=vente" class="{{ 'active' if active == 'ventes' }}" {% if active == 'ventes' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Factures de vente</a>
+      <a href="/factures?type=achat" class="{{ 'active' if active == 'achats' }}" {% if active == 'achats' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Factures d'achat</a>
+      <a href="/reglements" class="{{ 'active' if active == 'reglements' }}" {% if active == 'reglements' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Règlements</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-comptabilite">Comptabilité<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-comptabilite">
-      <a href="/ecritures" class="{{ 'active' if active == 'ecritures' }}"><span class="ico">✎</span>Saisie des écritures</a>
-      <a href="/etats/journal" class="{{ 'active' if active == 'journal' }}"><span class="ico">📓</span>Journal comptable</a>
-      <a href="/etats/grand-livre" class="{{ 'active' if active == 'grand-livre' }}"><span class="ico">📖</span>Grand livre</a>
-      <a href="/etats/balance" class="{{ 'active' if active == 'balance' }}"><span class="ico">⚖</span>Balance générale</a>
-      <a href="/comptes" class="{{ 'active' if active == 'comptes' }}"><span class="ico">📚</span>Plan comptable</a>
-      <a href="/rapprochement" class="{{ 'active' if active == 'rapprochement' }}"><span class="ico">🏦</span>Rapprochement bancaire</a>
+      <a href="/ecritures" class="{{ 'active' if active == 'ecritures' }}" {% if active == 'ecritures' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>{{ "Saisie des écritures" if can_web_action(user, "accounting") else "Écritures comptables" }}</a>
+      <a href="/etats/journal" class="{{ 'active' if active == 'journal' }}" {% if active == 'journal' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Journal comptable</a>
+      <a href="/etats/grand-livre" class="{{ 'active' if active == 'grand-livre' }}" {% if active == 'grand-livre' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Grand livre</a>
+      <a href="/etats/balance" class="{{ 'active' if active == 'balance' }}" {% if active == 'balance' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Balance générale</a>
+      <a href="/comptes" class="{{ 'active' if active == 'comptes' }}" {% if active == 'comptes' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Plan comptable</a>
+      <a href="/rapprochement" class="{{ 'active' if active == 'rapprochement' }}" {% if active == 'rapprochement' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Rapprochement bancaire</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-etats">États de synthèse<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-etats">
-      <a href="/etats/bilan" class="{{ 'active' if active == 'bilan' }}"><span class="ico">🏦</span>Bilan</a>
-      <a href="/etats/cpc" class="{{ 'active' if active == 'cpc' }}"><span class="ico">📈</span>CPC</a>
-      <a href="/etats/esg" class="{{ 'active' if active == 'esg' }}"><span class="ico">📊</span>ESG</a>
-      <a href="/etats/etic" class="{{ 'active' if active == 'etic' }}"><span class="ico">🗒</span>ETIC</a>
-      <a href="/etats/financement" class="{{ 'active' if active == 'financement' }}"><span class="ico">💹</span>Financement</a>
+      <a href="/etats/bilan" class="{{ 'active' if active == 'bilan' }}" {% if active == 'bilan' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Bilan</a>
+      <a href="/etats/cpc" class="{{ 'active' if active == 'cpc' }}" {% if active == 'cpc' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>CPC</a>
+      <a href="/etats/esg" class="{{ 'active' if active == 'esg' }}" {% if active == 'esg' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>ESG</a>
+      <a href="/etats/etic" class="{{ 'active' if active == 'etic' }}" {% if active == 'etic' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>ETIC</a>
+      <a href="/etats/financement" class="{{ 'active' if active == 'financement' }}" {% if active == 'financement' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Financement</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-immobilisations">Immobilisations<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items subnav" id="nav-immobilisations">
-      <a href="/immobilisations" class="{{ 'active' if active == 'immobilisations' }}"><span class="ico">🏭</span>Fiches</a>
-      <a href="/immobilisations/etats" class="{{ 'active' if active == 'immobilisations-etats' }}"><span class="ico">📉</span>Amortissements &amp; cessions</a>
+      <a href="/immobilisations" class="{{ 'active' if active == 'immobilisations' }}" {% if active == 'immobilisations' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Fiches</a>
+      <a href="/immobilisations/etats" class="{{ 'active' if active == 'immobilisations-etats' }}" {% if active == 'immobilisations-etats' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Amortissements &amp; cessions</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-stocks">Stocks &amp; provisions<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items subnav" id="nav-stocks">
-      <a href="/stocks" class="{{ 'active' if active == 'stocks' }}"><span class="ico">📦</span>Articles</a>
-      <a href="/stocks/mouvements" class="{{ 'active' if active == 'stocks-mouvements' }}"><span class="ico">🔁</span>Mouvements</a>
-      <a href="/stocks/inventaire" class="{{ 'active' if active == 'stocks-inventaire' }}"><span class="ico">🔢</span>Inventaire</a>
-      <a href="/stocks/provisions" class="{{ 'active' if active == 'stocks-provisions' }}"><span class="ico">🛡</span>Provisions / dépréciations</a>
+      <a href="/stocks" class="{{ 'active' if active == 'stocks' }}" {% if active == 'stocks' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Articles</a>
+      <a href="/stocks/mouvements" class="{{ 'active' if active == 'stocks-mouvements' }}" {% if active == 'stocks-mouvements' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Mouvements</a>
+      <a href="/stocks/inventaire" class="{{ 'active' if active == 'stocks-inventaire' }}" {% if active == 'stocks-inventaire' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Inventaire</a>
+      <a href="/stocks/provisions" class="{{ 'active' if active == 'stocks-provisions' }}" {% if active == 'stocks-provisions' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Provisions / dépréciations</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-paie">Paie<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items subnav" id="nav-paie">
-      <a href="/paie" class="{{ 'active' if active == 'paie' }}"><span class="ico">💼</span>Paie</a>
-      <a href="/etats/journal?journal_code=OD" class="{{ 'active' if active == 'paie-ecritures' }}"><span class="ico">✎</span>Écritures de paie</a>
-      <a href="/paie/dts.pdf" class="telechargement" title="Télécharger le document PDF"><span class="ico">📄</span>DTS / État 9421 (PDF)</a>
+      <a href="/paie" class="{{ 'active' if active == 'paie' }}" {% if active == 'paie' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Paie</a>
+      <a href="/etats/journal?journal_code=OD" class="{{ 'active' if active == 'paie-ecritures' }}" {% if active == 'paie-ecritures' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Écritures de paie</a>
+      <a href="/paie/dts.pdf" class="telechargement" title="Télécharger le document PDF"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>DTS / État 9421 (PDF)</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-fiscalite">Fiscalité<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-fiscalite">
-      <a href="/tva" class="{{ 'active' if active == 'tva' }}"><span class="ico">%</span>TVA</a>
-      <a href="/tva/edi" class="{{ 'active' if active == 'tva-edi' }}"><span class="ico">📤</span>Relevé des déductions / EDI</a>
-      <a href="/liasse" class="{{ 'active' if active == 'liasse' }}"><span class="ico">🧾</span>IS &amp; Liasse fiscale</a>
+      <a href="/tva" class="{{ 'active' if active == 'tva' }}" {% if active == 'tva' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5 M7 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4 M17 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4"/></svg>TVA</a>
+      <a href="/tva/edi" class="{{ 'active' if active == 'tva-edi' }}" {% if active == 'tva-edi' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Relevé des déductions / EDI</a>
+      <a href="/liasse" class="{{ 'active' if active == 'liasse' }}" {% if active == 'liasse' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>IS &amp; Liasse fiscale</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-greffe">Juridique / Greffe<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-greffe">
-      <a href="/greffe" class="{{ 'active' if active == 'greffe' }}"><span class="ico">🏛</span>Dossier Greffe</a>
+      <a href="/greffe" class="{{ 'active' if active == 'greffe' }}" {% if active == 'greffe' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Dossier Greffe</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-cloture">Clôture &amp; cessation<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-cloture">
-      <a href="/parametres/exercices" class="{{ 'active' if active == 'exercices' }}"><span class="ico">🗓</span>Exercices</a>
-      <a href="/parametres/a-nouveaux" class="{{ 'active' if active == 'a-nouveaux' }}"><span class="ico">↪</span>À-nouveaux</a>
-      <a href="/activite?contexte=cessation" class="{{ 'active' if active == 'cessation' }}"><span class="ico">⏹</span>Cessation</a>
+      <a href="/parametres/exercices" class="{{ 'active' if active == 'exercices' }}" {% if active == 'exercices' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Exercices</a>
+      <a href="/parametres/a-nouveaux" class="{{ 'active' if active == 'a-nouveaux' }}" {% if active == 'a-nouveaux' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>À-nouveaux</a>
+      <a href="/activite?contexte=cessation" class="{{ 'active' if active == 'cessation' }}" {% if active == 'cessation' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Cessation</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-efacturation">E-facturation<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-efacturation">
-      <a href="/e-facturation" class="{{ 'active' if active == 'e-facturation' }}"><span class="ico">📡</span>Transmission</a>
+      <a href="/e-facturation" class="{{ 'active' if active == 'e-facturation' }}" {% if active == 'e-facturation' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Transmission</a>
     </div>
 
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-audit">Audit &amp; traçabilité<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-audit">
-      <a href="/audit" class="{{ 'active' if active == 'audit' }}"><span class="ico">🕵</span>Journal d'audit</a>
-      <a href="/activite" class="{{ 'active' if active == 'activite' }}"><span class="ico">📋</span>Événements système</a>
-      <a href="/audit/integrite" class="{{ 'active' if active == 'integrite' }}"><span class="ico">✅</span>Contrôles d'intégrité</a>
+      <a href="/audit" class="{{ 'active' if active == 'audit' }}" {% if active == 'audit' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Journal d'audit</a>
+      <a href="/activite" class="{{ 'active' if active == 'activite' }}" {% if active == 'activite' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Événements système</a>
+      <a href="/audit/integrite" class="{{ 'active' if active == 'integrite' }}" {% if active == 'integrite' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Contrôles d'intégrité</a>
     </div>
 
+    {% endif %}
+    {% if workspace_accounting_available or workspace_platform_admin %}
     <button type="button" class="group-title group-toggle" aria-expanded="true" aria-controls="nav-parametres">Paramètres<span class="caret" aria-hidden="true">▾</span></button>
     <div class="group-items" id="nav-parametres">
-      <a href="/parametres/societe" class="{{ 'active' if active == 'societe' }}"><span class="ico">⚙</span>Société</a>
-      <a href="/parametres/journaux" class="{{ 'active' if active == 'journaux' }}"><span class="ico">📓</span>Journaux</a>
-      {% if can_web_action(user, "admin") %}<a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}"><span class="ico">🔑</span>Utilisateurs &amp; rôles</a>{% endif %}
-      {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}">Organisations &amp; habilitations</a>{% endif %}
-      <a href="/parametres/referentiels" class="{{ 'active' if active == 'referentiels' }}"><span class="ico">📐</span>Référentiels fiscaux</a>
-      {% if docs_enabled %}<a href="/docs" target="_blank"><span class="ico">🔗</span>API technique (avancé)</a>{% endif %}
+      {% if workspace_accounting_available %}<a href="/parametres/societe" class="{{ 'active' if active == 'societe' }}" {% if active == 'societe' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M16 9v6 M10 15v6"/></svg>Société</a>
+      <a href="/parametres/journaux" class="{{ 'active' if active == 'journaux' }}" {% if active == 'journaux' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Journaux</a>{% endif %}
+      {% if can_web_action(user, "admin") %}<a href="/parametres/utilisateurs" class="{{ 'active' if active == 'utilisateurs' }}" {% if active == 'utilisateurs' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Utilisateurs &amp; rôles</a>{% endif %}
+      {% if workspace_accounting_available %}<a href="/parametres/referentiels" class="{{ 'active' if active == 'referentiels' }}" {% if active == 'referentiels' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>Référentiels fiscaux</a>{% endif %}
+      {% if docs_enabled %}<a href="/docs" target="_blank"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6"/></svg>API technique (avancé)</a>{% endif %}
     </div>
+    {% endif %}
+    {% if user and (personal_menu_available is not defined or personal_menu_available) %}<a href="/mon-compte">Mon profil</a><a href="/sessions">Mes sessions</a>{% endif %}
   </nav>
-  <button type="button" class="nav-backdrop" aria-label="Fermer le menu de navigation"></button>
+  <button type="button" class="nav-backdrop" tabindex="-1" aria-hidden="true" aria-label="Fermer le menu de navigation"></button>
 
-  <main class="content">
-    {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
+  <main class="content" id="main-content" tabindex="-1">
+    {% if workspace_read_year %}<p class="period-context">Consultation : exercice <strong>{{ workspace_read_year }}</strong></p>{% endif %}
+    {% if msg %}<div class="alert alert-{{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}">{{ msg }}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
 </div>
@@ -209,41 +236,83 @@
     });
   })();
   (function () {
-    /* P1B - tiroir de navigation (tablette / mobile) : ouverture par le bouton
-       hamburger, fermeture par le fond d'ecran, la croix, Echap ou un lien. */
+    /* Mobile drawer: modal focus, inert background, desktop reset. */
     var bascule = document.querySelector('.nav-toggle');
     var menu = document.querySelector('.sidebar');
     var fond = document.querySelector('.nav-backdrop');
     var fermer = document.querySelector('.nav-close');
-    if (!bascule || !menu) { return; }
-    function afficher(ouvert) {
+    if (!bascule || !menu || !fermer) { return; }
+    var mobile = window.matchMedia('(max-width: 768px)');
+    var background = Array.from(document.querySelectorAll('body > .skip-link, body > .topbar, body > .demo-banner, .layout > main'));
+    var previousInert = new Map();
+    var opened = false;
+    function visibleItems() {
+      return Array.from(menu.querySelectorAll('a[href], button:not([disabled]), [tabindex="0"]')).filter(function (el) {
+        return el.tabIndex >= 0 && el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+      });
+    }
+    function afficher(ouvert, restoreFocus) {
+      ouvert = ouvert && mobile.matches;
+      if (ouvert === opened) { menu.inert = mobile.matches && !ouvert; return; }
+      opened = ouvert;
       document.body.classList.toggle('nav-open', ouvert);
-      bascule.setAttribute('aria-expanded', ouvert ? 'true' : 'false');
+      bascule.setAttribute('aria-expanded', String(ouvert));
       bascule.setAttribute('aria-label', ouvert ? 'Fermer le menu de navigation' : 'Ouvrir le menu de navigation');
       if (ouvert) {
-        var lien = menu.querySelector('a.active');
-        if (lien) { menu.scrollTop = Math.max(0, lien.offsetTop - Math.round(menu.clientHeight / 2)); }
+        menu.inert = false;
+        menu.setAttribute('role', 'dialog');
+        menu.setAttribute('aria-modal', 'true');
+        background.forEach(function (el) { previousInert.set(el, el.inert); el.inert = true; });
+        var personal = document.getElementById('personal-menu');
+        if (personal) { personal.open = false; }
+        menu.scrollTop = 0;
+        // Visibility transitions can defer focus until the next frame.
+        fermer.focus();
+        if (document.activeElement !== fermer) {
+          requestAnimationFrame(function () { if (opened && !menu.contains(document.activeElement)) { fermer.focus(); } });
+        }
+      } else {
+        menu.removeAttribute('role');
+        menu.removeAttribute('aria-modal');
+        previousInert.forEach(function (value, el) { el.inert = value; });
+        previousInert.clear();
+        menu.inert = mobile.matches;
+        if (restoreFocus !== false) {
+          if (mobile.matches) { bascule.focus(); }
+          else { (menu.querySelector('a.active') || menu.querySelector('a[href]') || document.getElementById('main-content')).focus(); }
+        }
       }
     }
-    bascule.addEventListener('click', function () {
-      afficher(!document.body.classList.contains('nav-open'));
-    });
+    menu.inert = mobile.matches;
+    bascule.addEventListener('click', function () { afficher(!opened); });
     if (fond) { fond.addEventListener('click', function () { afficher(false); }); }
-    if (fermer) { fermer.addEventListener('click', function () { afficher(false); bascule.focus(); }); }
-    menu.addEventListener('click', function (evenement) {
-      var cible = evenement.target;
-      if (cible && cible.closest && cible.closest('a')) { afficher(false); }
+    fermer.addEventListener('click', function () { afficher(false); });
+    menu.addEventListener('click', function (event) {
+      if (event.target.closest('a[href]') && opened) { afficher(false); }
     });
-    document.addEventListener('keydown', function (evenement) {
-      if ((evenement.key === 'Escape' || evenement.keyCode === 27) && document.body.classList.contains('nav-open')) {
-        afficher(false);
+    document.addEventListener('keydown', function (event) {
+      if (!opened) { return; }
+      if (event.key === 'Escape') {
+        event.preventDefault(); afficher(false); return;
+      }
+      if (event.key !== 'Tab') { return; }
+      var items = visibleItems();
+      var first = items[0], last = items[items.length - 1];
+      if (!first) { event.preventDefault(); fermer.focus(); return; }
+      if (!menu.contains(document.activeElement) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault(); (event.shiftKey ? last : first).focus();
       }
     });
-    window.addEventListener('resize', function () {
-      if (window.innerWidth > 768 && document.body.classList.contains('nav-open')) { afficher(false); }
+    mobile.addEventListener('change', function () {
+      if (opened) { afficher(false); }
+      else {
+        if (mobile.matches && menu.contains(document.activeElement)) { bascule.focus(); }
+        menu.inert = mobile.matches;
+      }
     });
   })();
 </script>
+<script src="/static/js/workspace04.js" defer></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -257,6 +257,17 @@ def review(db, actor_id, space_id, task_id, user_id, score, feedback):
     _audit(db, 'TRAINING_TASK_REVIEWED', s, actor_id, {'task_id': task_id, 'user_id': user_id})
 
 
+def activity_summary(db, actor_id, space_id):
+    s, m = participant(db, actor_id, space_id)
+    tasks = db.scalar(select(func.count(TrainingTask.id)).where(TrainingTask.space_id == s.id))
+    stmt = select(func.count(TrainingSubmission.task_id), func.count(TrainingSubmission.reviewed_at)).join(TrainingTask, TrainingTask.id == TrainingSubmission.task_id).where(TrainingTask.space_id == s.id)
+    if m.kind == 'learner':
+        stmt = stmt.where(TrainingSubmission.user_id == actor_id)
+    submitted, reviewed = db.execute(stmt).one()
+    pending = submitted - reviewed if m.kind == 'trainer' else tasks - submitted
+    return {'kind': m.kind, 'pending': pending, 'reviewed': reviewed, 'tasks': tasks}
+
+
 def task_view(db, actor_id, space_id):
     s, m = participant(db, actor_id, space_id)
     tasks = list(db.scalars(select(TrainingTask).where(TrainingTask.space_id == s.id).order_by(TrainingTask.id)))

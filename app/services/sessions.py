@@ -210,8 +210,10 @@ def check_account_usable(user: User, now: datetime | None = None) -> None:
         raise AccountBlocked("Adresse e-mail non vérifiée.")
 
 
-def validate_session(db: Session, payload: dict) -> tuple[User, UserSession]:
-    """Valide un payload JWT décodé. Retourne `(utilisateur, session)`."""
+def validate_session(
+    db: Session, payload: dict, *, touch_activity: bool = True
+) -> tuple[User, UserSession]:
+    """Valide un payload JWT décodé ; affichage de refus sans écriture si demandé."""
     if (payload or {}).get("scope") == MFA_SCOPE:
         raise MfaRequired("Validation MFA requise avant tout accès.")
     jti = (payload or {}).get("jti")
@@ -234,9 +236,10 @@ def validate_session(db: Session, payload: dict) -> tuple[User, UserSession]:
     idle = idle_minutes_for(user)
     last_seen = (row.last_seen_at or row.created_at).replace(tzinfo=None)
     if idle is not None and (now - last_seen).total_seconds() > idle * 60:
-        row.revoked_at = now
-        row.revoked_reason = "idle_timeout"
-        db.commit()
+        if touch_activity:
+            row.revoked_at = now
+            row.revoked_reason = "idle_timeout"
+            db.commit()
         raise SessionIdleTimeout("Session expirée par inactivité : reconnectez-vous.")
     if (
         mfa_required_for(user)
@@ -249,7 +252,7 @@ def validate_session(db: Session, payload: dict) -> tuple[User, UserSession]:
         and not mfa_enrolled(db, user.id)
     ):
         raise MustEnrollMfa("Enrôlement MFA requis : configurez votre second facteur.")
-    if (now - last_seen).total_seconds() > LAST_SEEN_WRITE_SECONDS:
+    if touch_activity and (now - last_seen).total_seconds() > LAST_SEEN_WRITE_SECONDS:
         row.last_seen_at = now
         db.commit()
     return user, row

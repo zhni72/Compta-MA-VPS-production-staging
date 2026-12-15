@@ -1,7 +1,6 @@
 """Gestion des organisations : identités IAM et droits comptables distincts."""
 from datetime import date
 import logging
-from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
@@ -48,7 +47,8 @@ def _mfa(db, request, user):
 
 
 def _redirect(message, level='success'):
-    return RedirectResponse('/parametres/espaces?'+urlencode({'msg':message,'level':level}),status_code=303)
+    from app.web.notifications import notice_redirect
+    return notice_redirect('/parametres/espaces', message, level)
 
 
 def _mutate(db, call, success, *, notices=False, invitation=False):
@@ -114,6 +114,9 @@ def page_espaces(request: Request, user: User = Depends(get_web_user), db: Sessi
     platform = is_platform_admin(db,user.id)
     if not orgs and not platform:
         raise NotAuthorized()
+    from app.models.workspace import OrganizationLogo, CompanyLogo
+    from app.core.workspace_policy import _identity
+    candidates = [u for u in db.scalars(select(User).order_by(User.full_name, User.id)) if u.id != user.id and _identity(db,u.id) is not None and not is_platform_admin(db,u.id)] if platform else []
     views = []
     for org in orgs:
         members = ws.organization_members(db, user.id, org.id)
@@ -125,10 +128,10 @@ def page_espaces(request: Request, user: User = Depends(get_web_user), db: Sessi
         invitations=[]
         if org.kind in pro.KINDS:
             invitations=list(db.execute(select(AccountRequest,ProfessionalInvitation).join(ProfessionalInvitation,ProfessionalInvitation.request_id==AccountRequest.id).where(ProfessionalInvitation.organization_id==org.id).order_by(AccountRequest.id.desc()).limit(100)).all())
-        views.append({'org':org,'members':members,'companies':[c for c in companies if c.is_active],'archived':[c for c in companies if not c.is_active],'roles':by_pair,'invitations':invitations})
+        views.append({'org':org,'members':members,'companies':[c for c in companies if c.is_active],'archived':[c for c in companies if not c.is_active],'roles':by_pair,'invitations':invitations,'has_logo': db.scalar(select(OrganizationLogo.organization_id).where(OrganizationLogo.organization_id==org.id)) is not None,'company_logos':set(db.scalars(select(CompanyLogo.company_id).where(CompanyLogo.company_id.in_([c.id for c in companies if c.is_active]))))})
     roles = list(db.scalars(select(Role.code).order_by(Role.code)))
     archived=list(db.scalars(select(Organization).where(Organization.kind.in_(pro.KINDS),Organization.is_active.is_(False)).order_by(Organization.name))) if platform else []
-    return render(request, 'workspaces.html', user=user, title='Organisations et habilitations', active='espaces', views=views, platform=platform, roles=[r for r in roles if platform or r != 'ADMIN'], role_labels=ROLE_LABELS, professional_enabled=pro.enabled(), archived_orgs=archived, ordinary_roles=pro.ORDINARY_ROLES, invitables=sorted(pro.INVITABLE_ROLES if platform else pro.ORDINARY_ROLES), current_year=date.today().year)
+    return render(request, 'workspaces.html', user=user, title='Organisations et habilitations', active='espaces', views=views, platform=platform, roles=[r for r in roles if platform or r != 'ADMIN'], role_labels=ROLE_LABELS, professional_enabled=pro.enabled(), archived_orgs=archived, ordinary_roles=pro.ORDINARY_ROLES, invitables=sorted(pro.INVITABLE_ROLES if platform else pro.ORDINARY_ROLES), current_year=date.today().year, candidates=candidates)
 
 
 @router.post('/parametres/espaces/professionnels')
@@ -205,7 +208,7 @@ def set_roles(org_id: int, target_id: int, request:Request, company_id: int = Fo
         ws.replace_company_roles(db,user.id,org_id,company_id,target_id,codes)
         target=db.get(User,target_id)
         if old==set(codes): return []
-        return [(target.email,target.full_name,'Vos habilitations dans un dossier professionnel ont été modifiées.' if codes else 'Vos habilitations dans un dossier professionnel ont été révoquées.')]
+        return [(target.email,target.full_name,f'Vos habilitations pour {db.get(Company, company_id).name} ({org.name}) ont été modifiées.' if codes else f'Vos habilitations pour {db.get(Company, company_id).name} ({org.name}) ont été révoquées.')]
     return _mutate(db,change,'Habilitations enregistrées.' if codes else 'Habilitations du dossier révoquées.',notices=True)
 
 
@@ -227,5 +230,5 @@ def set_member(org_id: int, request:Request, target_id: int = Form(...), active:
     def change():
         ws.set_membership(db,user.id,org_id,target_id,active=active,org_admin=org_admin)
         target=db.get(User,target_id)
-        return [(target.email,target.full_name,'Votre appartenance à une organisation professionnelle a été modifiée.' if active else 'Votre appartenance à une organisation professionnelle a été suspendue. Vos droits dans cette organisation ont été retirés.')]
+        return [(target.email,target.full_name,f'Votre appartenance à {org.name} a été modifiée.' if active else f'Votre appartenance à {org.name} a été suspendue. Vos droits dans cette organisation ont été retirés.')]
     return _mutate(db,change,'Appartenance enregistrée.' if active else 'Appartenance suspendue et droits retirés.',notices=True)

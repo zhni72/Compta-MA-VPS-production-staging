@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Connexion — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/workspace04.css">
+  <link rel="icon" href="/static/brand/symbole-lacompta.png">
 </head>
 <body>
 <div class="login-page">
   <div class="login-card">
     <header>
-      <h1>{{ app_name }}</h1>
+      <h1 class="lac-brand"><img src="/static/brand/symbole-lacompta.png" alt="" width="48" height="41"><span>lacompta<span class="brand-suffix">.ma</span></span></h1>
       <p>Comptabilité marocaine (CGNC) &middot; Facturation &middot; TVA &middot; Paie</p>
       {% if is_demo %}
       <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
@@ -24,7 +26,7 @@
         <div class="field">
           <label for="email" class="required">Adresse e-mail</label>
           <input type="email" id="email" name="email" value="{{ email or '' }}"
-                 required autofocus autocomplete="username" placeholder="admin@compta.ma">
+                 required autofocus autocomplete="username" placeholder="vous@exemple.ma">
         </div>
         <div class="field">
           <label for="password" class="required">Mot de passe</label>

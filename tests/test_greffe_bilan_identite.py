@@ -106,7 +106,10 @@ def _exercice_avec_amortissements(db, ctx) -> None:
     )
 
 
-def _dossier(db, ctx, *, date_ag: date | None = date(2026, 6, 10)):
+_AG_PAR_DEFAUT = object()
+
+
+def _dossier(db, ctx, *, date_ag: date | None | object = _AG_PAR_DEFAUT):
     exercice = get_or_create_fiscal_year(db, ctx["company"], ctx["year"])
     exercice.status = "closed"
     db.commit()
@@ -116,7 +119,7 @@ def _dossier(db, ctx, *, date_ag: date | None = date(2026, 6, 10)):
         exercice=ctx["year"],
         user_id=ctx["user"].id,
         forme_juridique="SARL",
-        date_ag=date_ag,
+        date_ag=ctx["greffe_date_ag"] if date_ag is _AG_PAR_DEFAUT else date_ag,
         montant_taxes=Decimal("350"),
     )
 
@@ -163,10 +166,11 @@ def test_rapport_de_gestion_porte_le_total_net(db, ctx):
     assert "total du bilan net (actif net) 300 000,00" not in texte
 
 
+@pytest.mark.usefixtures("greffe_chronologie")
 def test_pv_ag_approuve_le_total_net_et_cite_le_brut_pour_memoire(db, ctx):
     """1re resolution : total du bilan **net** ; le brut seulement pour memoire."""
     _exercice_avec_amortissements(db, ctx)
-    texte = _texte(pdf_pv_ag(db, ctx["company"], ctx["year"], date_ag=date(2026, 6, 10)))
+    texte = _texte(pdf_pv_ag(db, ctx["company"], ctx["year"], date_ag=ctx["greffe_date_ag"]))
     assert f"total du bilan net {_montant(Decimal('280000.00'))} dh" in texte
     assert "total actif brut de 300 000,00 dh ramene au net" in texte
     assert "actif net = passif" in texte
@@ -177,6 +181,7 @@ def test_pv_ag_approuve_le_total_net_et_cite_le_brut_pour_memoire(db, ctx):
 # ---------------------------------------------------------------------------
 # 2. Identite harmonisee (fiche societe) dans les documents du dossier
 # ---------------------------------------------------------------------------
+@pytest.mark.usefixtures("greffe_chronologie")
 def test_identite_harmonisee_dans_rapport_pv_et_bordereau(db, ctx):
     """Forme juridique, siege et qualite issus de la fiche societe, partout."""
     company = ctx["company"]
@@ -191,7 +196,7 @@ def test_identite_harmonisee_dans_rapport_pv_et_bordereau(db, ctx):
     assert siege_social(company) == "12 rue des Tests, Casablanca"
 
     rapport = _texte(pdf_rapport_gestion(db, company, ctx["year"]))
-    pv = _texte(pdf_pv_ag(db, company, ctx["year"], date_ag=date(2026, 6, 10)))
+    pv = _texte(pdf_pv_ag(db, company, ctx["year"], date_ag=ctx["greffe_date_ag"]))
     bordereau = _texte(greffe.pdf_recapitulatif_dossier(db, company, depot))
     for texte in (rapport, pv, bordereau):
         assert "sarl au" in texte
@@ -250,11 +255,12 @@ def _piece_sans_controle(db, ctx, depot, contenu: bytes, *, code: str, nom: str)
     return document
 
 
+@pytest.mark.usefixtures("greffe_chronologie")
 def test_archive_refuse_une_piece_invalide_presente(db, ctx):
     """Un PDF de 193 octets present dans le dossier bloque l'archive finale."""
     _exercice_avec_amortissements(db, ctx)
     depot = _dossier(db, ctx)
-    greffe.generer_pieces(db, depot, company=ctx["company"], date_ag=date(2026, 6, 10))
+    greffe.generer_pieces(db, depot, company=ctx["company"], date_ag=ctx["greffe_date_ag"])
     db.commit()
     # Le dossier de recette J9 conservait un PV de 193 octets : on reproduit ce cas
     # (piece presente mais invalide) en remplacant le PV valide.
@@ -270,11 +276,12 @@ def test_archive_refuse_une_piece_invalide_presente(db, ctx):
     assert "invalide" in message or "bloquant" in message
 
 
+@pytest.mark.usefixtures("greffe_chronologie")
 def test_archive_une_seule_version_par_piece(db, ctx):
     """L'archive contient exactement une piece par code (bordereau compris)."""
     _exercice_avec_amortissements(db, ctx)
     depot = _dossier(db, ctx)
-    greffe.generer_pieces(db, depot, company=ctx["company"], date_ag=date(2026, 6, 10))
+    greffe.generer_pieces(db, depot, company=ctx["company"], date_ag=ctx["greffe_date_ag"])
     db.commit()
     archive = greffe.assembler_dossier(db, ctx["company"], depot)
     with zipfile.ZipFile(io.BytesIO(archive)) as contenu:
@@ -285,17 +292,18 @@ def test_archive_une_seule_version_par_piece(db, ctx):
     assert not [nom for nom in noms if "_j9" in nom]
 
 
+@pytest.mark.usefixtures("greffe_chronologie")
 def test_generation_remplace_le_bordereau_precedent(db, ctx):
     """Regenerer le bordereau ne laisse ni doublon en base ni fichier orphelin."""
     _exercice_avec_amortissements(db, ctx)
     depot = _dossier(db, ctx)
     premier = greffe.generer_pieces(
-        db, depot, company=ctx["company"], date_ag=date(2026, 6, 10)
+        db, depot, company=ctx["company"], date_ag=ctx["greffe_date_ag"]
     )
     db.commit()
     ancien_fichier = premier["bordereau"].chemin.split("/")[-1]
     second = greffe.generer_pieces(
-        db, depot, company=ctx["company"], date_ag=date(2026, 6, 10)
+        db, depot, company=ctx["company"], date_ag=ctx["greffe_date_ag"]
     )
     db.commit()
     lignes = list(

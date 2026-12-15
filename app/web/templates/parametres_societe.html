@@ -24,6 +24,9 @@
   <button class="btn" type="submit">Changer de dossier</button>
 </form>
 {% endif %}
+{% if company_logo_edit %}<section class="card"><h2>Identité visuelle de la société</h2>{% if company_logo %}<img class="tenant-logo" src="{{ company_logo }}" alt="Logo de la société">{% endif %}
+<form method="post" action="/branding/company/{{ company.id }}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="origin" value="company"><label>Logo PNG ou JPEG (1 Mio maximum)<input type="file" name="logo" accept="image/png,image/jpeg" required></label><button class="btn" type="submit">Enregistrer le logo</button></form>
+{% if company_logo %}<form method="post" action="/branding/company/{{ company.id }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="origin" value="company"><input type="hidden" name="remove" value="true"><button class="btn" type="submit">Retirer le logo</button></form>{% endif %}</section>{% endif %}
 <div class="grid cols-3">
   <div class="kpi">
     <div class="label">Comptes au plan comptable</div>

@@ -19,6 +19,7 @@
     <div class="invoice-print">
       <div class="entete">
         <div>
+          {% if facture.invoice_type == "vente" and company_logo %}<img class="issuer-logo" src="{{ company_logo }}" alt="Logo de la société émettrice">{% endif %}
           <h2>{{ company.name }}</h2>
           <div class="mentions">
             {% if company.legal_form %}{{ company.legal_form }}<br>{% endif %}

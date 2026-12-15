@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="page-head">
+<div class="page-head ws-hero">
   <div>
-    <h1>Tableau de bord</h1>
+    <p class="ws-eyebrow">Comptabilité · Synthèse</p><h1>Tableau de bord</h1>{% if company %}<p class="ws-company">{{ company.name }}</p>{% endif %}
     <div class="breadcrumb">Exercice {{ year }} &middot; situation au {{ today | date_fr }}</div>
   </div>
   <div class="actions">
@@ -13,8 +13,9 @@
   </div>
 </div>
 
-<div class="grid cols-4">
-  <div class="kpi {% if resultat >= 0 %}positive{% else %}negative{% endif %}">
+<section class="ws-dashboard-section" aria-label="Performance financière"><div class="ws-section-heading"><h2>Situation financière</h2><span>Exercice {{ year }} · MAD</span></div>
+<div class="grid cols-4 ws-kpi-grid">
+  <div class="kpi ws-kpi-emphasis {% if resultat >= 0 %}positive{% else %}negative{% endif %}">
     <div class="label">Résultat de l'exercice</div>
     <div class="value">{{ resultat | money }}</div>
     <div class="hint">{{ 'Bénéfice' if resultat >= 0 else 'Perte' }} &middot; produits {{ total_produits | money }}</div>
@@ -36,7 +37,9 @@
   </div>
 </div>
 
-<div class="grid cols-3">
+</section>
+<section class="ws-dashboard-section" aria-label="Suivi opérationnel"><div class="ws-section-heading"><h2>Suivi opérationnel</h2><span>Créances, dettes et échéances</span></div>
+<div class="grid cols-3 ws-kpi-grid">
   <div class="kpi">
     <div class="label">Créances clients</div>
     <div class="value">{{ creances_clients | money }}</div>
@@ -67,9 +70,20 @@
   </div>
 </div>
 
+</section>
+<section class="ws-dashboard-section" aria-label="Accès rapides"><h2>Mes accès rapides</h2>
+<div class="ws-action-grid">
+  {% if can_web_action(user, "accounting") %}<a class="ws-action" href="/ecritures/nouvelle"><strong>Saisir une écriture</strong><span>Comptabilité générale</span></a>{% endif %}
+  {% if can_web_action(user, "sales") %}<a class="ws-action" href="/factures?type=vente"><strong>Gérer les ventes</strong><span>Factures et suivi client</span></a>{% endif %}
+  <a class="ws-action" href="/etats/balance?year={{ year }}"><strong>Contrôler la balance</strong><span>Exercice {{ year }}</span></a>
+  {% if workspace_admin %}<a class="ws-action" href="/parametres/espaces"><strong>Gérer mes organisations</strong><span>Collaborateurs et habilitations</span></a>{% endif %}
+  {% if workspace_formation_available %}<a class="ws-action" href="/formation"><strong>Mes formations</strong><span>Devoirs et évaluations</span></a>{% endif %}
+</div></section>
+
+<section class="ws-dashboard-section" aria-label="Activité récente"><h2>Activité et conformité</h2>
 <div class="card">
   <header>
-    <span>Dernières factures</span>
+    <span>Dernières factures — tous exercices</span>
     <a class="btn btn-small" href="/factures">Tout afficher</a>
   </header>
   <div class="body tight table-wrap">
@@ -93,7 +107,7 @@
           <td><span class="badge {{ STATUS_BADGES.get(f.status) }}">{{ STATUS_LABELS.get(f.status) }}</span></td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="empty">Aucune facture enregistrée. Commencez par créer une facture de vente.</td></tr>
+        <tr><td colspan="8" class="empty">Aucune facture enregistrée pour ce dossier.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -102,7 +116,7 @@
 
 <div class="grid cols-2">
   <div class="card">
-    <header><span>Factures non réglées</span></header>
+    <header><span>Factures non réglées — tous exercices</span></header>
     <div class="body tight table-wrap">
       <table class="data">
         <thead><tr><th>N°</th><th>Tiers</th><th>Échéance</th><th class="num">Reste à payer</th></tr></thead>
@@ -141,4 +155,5 @@
     </div>
   </div>
 </div>
+</section>
 {% endblock %}

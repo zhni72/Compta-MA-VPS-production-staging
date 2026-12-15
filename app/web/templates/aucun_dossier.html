@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Mon espace</h1>
-<div class="card"><div class="body"><p>Aucun dossier comptable accessible actuellement.</p>
-<p>Vous pouvez gérer la sécurité de votre compte ou consulter vos espaces de formation disponibles.</p>
-<a class="btn" href="/mon-compte">Mon profil</a>
-{% if is_demo %}<a class="btn" href="/formation">Mes formations</a>{% endif %}
-<a class="btn" href="/assistance">Assistance</a>
-</div></div>
+<div class="page-head ws-hero"><div><p class="ws-eyebrow">Espace personnel</p><h1>Mon espace</h1><p>Votre compte reste accessible indépendamment de vos dossiers.</p></div></div>
+<section class="card ws-empty"><span class="ws-tag ws-tag-muted">Accès comptable indisponible</span><h2>Aucun dossier comptable accessible actuellement.</h2><p>Vous pouvez gérer votre compte et contacter l’assistance. Vos habilitations ne sont pas modifiées.</p></section>
+<section class="ws-dashboard-section"><h2>Mes accès disponibles</h2><div class="ws-action-grid">
+<a class="ws-action" href="/mon-compte"><strong>Mon profil</strong><span>Informations personnelles</span></a>
+{% if workspace_formation_available %}<a class="ws-action" href="/formation"><strong>Mes formations</strong><span>Espaces pédagogiques autorisés</span></a>{% endif %}
+{% if workspace_admin %}<a class="ws-action" href="/parametres/espaces"><strong>Mes organisations</strong><span>Administration de mon périmètre</span></a>{% endif %}
+<a class="ws-action" href="/sessions"><strong>Mes sessions</strong><span>Gérer les connexions de mon compte</span></a>
+<a class="ws-action" href="/assistance"><strong>Assistance</strong><span>Obtenir de l’aide</span></a>
+</div></section>
 {% endblock %}

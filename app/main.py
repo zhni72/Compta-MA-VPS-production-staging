@@ -14,10 +14,18 @@ Lancement :
 from __future__ import annotations
 
 from urllib.parse import quote
+from types import SimpleNamespace
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from sqlalchemy.exc import SQLAlchemyError
+from jwt import PyJWTError
+
+from app.core.security import decode_token
+from app.db.session import session_scope
+from app.services.sessions import SessionRefused, validate_session
 
 from app.api.routers import (
     accounts,
@@ -43,6 +51,7 @@ from app.web import mfa as web_mfa
 from app.web import demandes as web_demandes
 from app.web import workspaces as web_workspaces
 from app.web import training as web_training
+from app.web import branding as web_branding
 from app.web.deps import (
     MFA_PENDING_COOKIE,
     SESSION_COOKIE,
@@ -50,6 +59,8 @@ from app.web.deps import (
     MustEnroll,
     NotAuthenticated,
     NotAuthorized,
+    NoAccessibleCompany,
+    DossierSelectionDenied,
     TrainingConfirmationRequired,
     WorkspaceConfirmationRequired,
     docs_enabled,
@@ -125,10 +136,10 @@ async def _securite_publique(request: Request, call_next):
     #    session : contrôle Origin uniquement, sans preuve exigible).
     if request.method in _UNSAFE_METHODS and not path.startswith("/api/"):
         if not is_safe_origin(request):
-            return _error_403(request, "Origine de la requête refusée. Revenez à votre session et réessayez.")
+            return await _early_error_403(request, "Origine de la requête refusée. Revenez à votre session et réessayez.")
         if request.cookies.get(SESSION_COOKIE) or request.cookies.get(MFA_PENDING_COOKIE):
             if path not in _CSRF_SANS_SESSION and not await valid_csrf(request):
-                return _error_403(request, "La preuve de sécurité du formulaire est manquante ou expirée. Actualisez la page.")
+                return await _early_error_403(request, "La preuve de sécurité du formulaire est manquante ou expirée. Actualisez la page.")
     response = await call_next(request)
     # 3) En-têtes de sécurité (OWASP Secure Headers ; HSTS posé par Nginx en HTTPS).
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -156,6 +167,34 @@ async def _rediriger_vers_enrolement(
     return RedirectResponse("/mfa/enroler", status_code=303)
 
 
+def _identity_for_refused_request(request: Request) -> None:
+    """Display-only identity: signed JWT + backing session + full MFA checks.
+
+    Never derive a dossier or rights from cookies. A rejected request must
+    not refresh inactivity, execute the rejected action or disclose identity
+    if the database or session verification fails.
+    """
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return
+    try:
+        payload = decode_token(token)
+        with session_scope() as db:
+            user, _ = validate_session(db, payload, touch_activity=False)
+            request.state.verified_identity = SimpleNamespace(
+                id=user.id, full_name=user.full_name
+            )
+    except (PyJWTError, SessionRefused, SQLAlchemyError):
+        return
+
+
+async def _early_error_403(request: Request, message: str) -> HTMLResponse:
+    # The middleware runs before dependency injection. Database work stays
+    # off the asynchronous event loop and uses an independent session.
+    await run_in_threadpool(_identity_for_refused_request, request)
+    return _error_403(request, message)
+
+
 def _error_403(request: Request, message: str) -> HTMLResponse:
     response = render(request, "erreur.html", title="Accès refusé", code=403, message=message)
     response.status_code = 403
@@ -171,6 +210,10 @@ def _error_403(request: Request, message: str) -> HTMLResponse:
 
 @app.exception_handler(NotAuthorized)
 async def _acces_refuse(request: Request, exc: NotAuthorized) -> HTMLResponse:
+    if isinstance(exc, NoAccessibleCompany):
+        return _error_403(request, "Aucun dossier comptable ne vous est accessible actuellement. Revenez à Mon espace pour gérer votre compte.")
+    if isinstance(exc, DossierSelectionDenied):
+        return _error_403(request, "Ce dossier ne fait pas partie de vos accès actuels. Revenez à votre espace pour sélectionner un dossier autorisé.")
     if isinstance(exc, WorkspaceConfirmationRequired):
         return _error_403(request, str(exc))
     if isinstance(exc, TrainingConfirmationRequired):
@@ -248,3 +291,4 @@ app.include_router(web_mfa.router, include_in_schema=False)
 app.include_router(web_demandes.router, include_in_schema=False)
 app.include_router(web_workspaces.router, include_in_schema=False)
 app.include_router(web_training.router, include_in_schema=False)
+app.include_router(web_branding.router, include_in_schema=False)

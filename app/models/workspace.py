@@ -1,7 +1,7 @@
 """WORKSPACE-01: structures contextuelles, distinctes des identités IAM."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, String, true, false
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, String, LargeBinary, true, false
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
@@ -62,3 +62,17 @@ class ProfessionalInvitation(Base):
     company_id: Mapped[int | None] = mapped_column()
     role_code: Mapped[str | None] = mapped_column(ForeignKey('roles.code'))
     org_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class OrganizationLogo(Base):
+    """Optional, sanitized organization image. No change to accounting records."""
+    __tablename__ = 'organization_logos'
+    organization_id: Mapped[int] = mapped_column(ForeignKey('organizations.id'), primary_key=True)
+    png: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class CompanyLogo(Base):
+    """Issuer identity, never inherited from the cabinet."""
+    __tablename__ = 'company_logos'
+    company_id: Mapped[int] = mapped_column(ForeignKey('companies.id'), primary_key=True)
+    png: Mapped[bytes] = mapped_column(LargeBinary)
