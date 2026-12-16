@@ -25,12 +25,13 @@
 <div class="ws-filter"><label for="org-search">Rechercher une organisation</label><input id="org-search" type="search" data-filter="org-card" placeholder="Nom ou type d’organisation"><p class="ws-filter-result" data-filter-result="org-card" role="status"></p></div>
 <div class="ws-directory">{% for v in views %}
 <section class="card org-card" data-filter-text="{{ v.org.name }} {{ v.org.kind }}" aria-labelledby="org-{{ v.org.id }}">
-<h2 class="entity-title" id="org-{{ v.org.id }}">{% if v.has_logo %}<img class="tenant-logo" src="/branding/organization/{{ v.org.id }}.png" alt="">{% endif %}{{ v.org.name }}</h2><div class="ws-meta"><span class="ws-tag">{{ "Entreprise" if v.org.kind == "enterprise" else ("Cabinet / fiduciaire" if v.org.kind == "cabinet" else "Dossier historique") }}</span><span class="ws-tag">{{ v.companies|length }} dossier(s)</span><span class="ws-tag">{{ v.members|length }} appartenance(s)</span></div><details class="org-details"><summary>Ouvrir la fiche de l’organisation</summary>
+<h2 class="entity-title" id="org-{{ v.org.id }}">{% if v.has_logo %}<img class="tenant-logo" src="/branding/organization/{{ v.org.id }}.png" alt="">{% endif %}{{ v.org.name }}</h2><div class="ws-meta"><span class="ws-tag">{{ "Entreprise" if v.org.kind == "enterprise" else ("Cabinet / fiduciaire" if v.org.kind == "cabinet" else "Dossier historique") }}</span><span class="ws-tag">{{ v.companies|length }} dossier(s) actif(s)</span><span class="ws-tag">{% set total=namespace(n=0) %}{% for m, uid, name, email in v.members if m.is_active %}{% set total.n=total.n+1 %}{% endfor %}{{ total.n }} appartenance(s) active(s) / {{ v.members|length }} enregistrée(s)</span></div><details class="org-details"><summary>Ouvrir la fiche de l’organisation</summary>
 {% set pro = v.org.kind != 'legacy' %}
 {% if pro %}
 <p>{{ 'Cabinet / fiduciaire' if v.org.kind=='cabinet' else 'Entreprise' }} · {{ v.companies|length }} dossier(s) actif(s) · {{ v.archived|length }} archivé(s)</p>
 {% if professional_enabled %}
-{{ logo_form("organization",v.org.id,v.has_logo) }}
+<details><summary>Identité et paramètres de l’organisation</summary>{{ logo_form("organization",v.org.id,v.has_logo) }}</details>
+<details><summary>Dossiers comptables — {{ v.companies|length }} actif(s), {{ v.archived|length }} archivé(s)</summary>
 <details><summary>Créer un dossier comptable vierge</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/dossiers">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 <label>Raison sociale <input name="name" maxlength="180" required></label>
@@ -45,6 +46,8 @@
 <h3>Portefeuille des dossiers</h3>
 {% for c in v.companies %}<p class="entity-title">{% if c.id in v.company_logos %}<img class="tenant-logo" src="/branding/company/{{ c.id }}.png" alt="">{% endif %}{{ c.name }} · Actif</p>{{ logo_form("company",c.id,c.id in v.company_logos) }}<details><summary>Archiver ce dossier (sans suppression)</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/dossiers/{{ c.id }}/archiver"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ proof() }}<button class="btn">Archiver le dossier</button></form></details>{% else %}<p>Aucun dossier actif.</p>{% endfor %}
 {% for c in v.archived %}<p>{{ c.name }} — #{{ c.id }} · Archivé</p>{% endfor %}
+</details>
+<details><summary>Invitations et accès professionnels</summary>
 {% if v.companies %}<details><summary>Inviter un collaborateur dans un dossier</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/invitations">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Prénom <input name="first_name" maxlength="80" required></label><label>Nom <input name="last_name" maxlength="80" required></label><label>E-mail <input name="email" type="email" maxlength="150" required></label>
 <label>Dossier <select name="company_id" required>{% for c in v.companies %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></label>
@@ -55,9 +58,11 @@
 {% for req,inv in v.invitations %}<p>{{ req.first_name }} {{ req.last_name }} — {{ req.email }} · {{ 'Responsable' if inv.org_admin else role_labels.get(inv.role_code,inv.role_code) }} · {{ 'Compte activé' if req.created_user_id else ('Invitation émise' if req.invitation_token_hash and req.status=='invitation_emise' else 'Expirée ou révoquée') }}</p>
 {% if req.invitation_token_hash and not req.created_user_id and req.status=='invitation_emise' and (platform or (not inv.org_admin and inv.role_code in ordinary_roles)) %}<form method="post" action="/parametres/espaces/{{ v.org.id }}/invitations/{{ req.id }}/revoquer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Révoquer l'invitation</button></form>{% endif %}
 {% else %}<p>Aucune invitation.</p>{% endfor %}
+</details>
 {% if platform %}<details><summary>Archiver l’organisation (sans suppression)</summary><form method="post" action="/parametres/espaces/{{ v.org.id }}/archiver"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Ferme tous les accès de l'organisation, conserve les dossiers et les travaux.</p>{{ proof() }}<button class="btn">Archiver l’organisation</button></form></details>{% endif %}
 {% endif %}
 {% endif %}
+<details><summary>Collaborateurs et habilitations — {{ v.members|length }} appartenance(s) enregistrée(s)</summary>
 {% if platform and (not pro or professional_enabled) %}
 <details><summary>Rattachement ou suspension organisationnelle</summary>
 <form method="post" action="/parametres/espaces/{{ v.org.id }}/membres">
@@ -71,9 +76,9 @@
 </form></details>
 {% endif %}
 {% for membership, uid, name, email in v.members %}
-<div class="card ws-member"><h3>{{ name }}</h3><p>{{ email }} — <span class="ws-tag {{ 'ws-tag-active' if membership.is_active else 'ws-tag-muted' }}">{{ 'Actif' if membership.is_active else 'Suspendu' }}</span>{% if membership.is_org_admin %} — Administration organisation{% endif %}</p>
+<div class="card ws-member"><h3>{{ name }}</h3><p>{{ email }} — <span class="ws-tag {{ 'ws-tag-active' if membership.is_active else 'ws-tag-muted' }}">{{ 'Appartenance active' if membership.is_active else 'Appartenance suspendue' }}</span>{% if membership.is_org_admin %} — Administration organisation{% endif %}</p>
 {% for c in v.companies %}
-<p><strong>{{ c.name }}</strong> : {{ v.roles.get((c.id,uid),[]) | sort | join(', ') or 'Aucun rôle' }}</p>
+<p><strong>{{ c.name }}</strong> : {{ v.roles.get((c.id,uid),[]) | sort | join(', ') or 'Aucun rôle comptable attribué' }}</p>
 {% if membership.is_active and uid != user.id and (platform or not membership.is_org_admin) and (not pro or professional_enabled) and (not pro or platform or ('ADMIN' not in v.roles.get((c.id,uid),[]) and 'EXPERT_COMPTABLE' not in v.roles.get((c.id,uid),[]))) %}
 <details><summary>Modifier les rôles de {{ c.name }}</summary>
 <form method="post" action="/parametres/espaces/{{ v.org.id }}/membres/{{ uid }}/roles">
@@ -86,7 +91,7 @@
 {% endif %}
 {% endfor %}</div>
 {% else %}<p>Aucun membre.</p>{% endfor %}
-</details></section>
+</details></details></section>
 {% endfor %}</div>
 {% if archived_orgs %}<section class="card"><h2>Organisations archivées</h2>{% for org in archived_orgs %}<p>{{ org.name }} — #{{ org.id }} · Archivée (données conservées)</p>{% endfor %}</section>{% endif %}
 {% endblock %}

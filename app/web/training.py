@@ -185,7 +185,7 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
             except tr.TrainingDenied:
                 continue
         spaces = [space for space in spaces if space.id in training_summary]
-    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s: tr.etats(db,s),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
+    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s, m=None: tr.etats(db,s,m),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
 
 
 @router.post('/formation/espaces')

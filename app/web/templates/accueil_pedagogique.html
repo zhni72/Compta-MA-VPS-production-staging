@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head ws-hero"><div><p class="ws-eyebrow">Espace pédagogique</p><h1>Tableau de bord pédagogique</h1><p>Retrouvez vos formations, devoirs et évaluations. Ouvrez explicitement un dossier pour travailler en comptabilité.</p></div><a class="btn btn-primary" href="/formation">Mes formations</a></div>
+<section class="ws-dashboard-section"><h2>Activité pédagogique</h2><div class="ws-action-grid">{% for espace, activite in activities %}<a class="ws-action" href="/formation/{{ espace.id }}"><strong>{{ espace.name }}</strong><span>{{ 'À corriger' if activite.kind=='trainer' else 'À remettre' }} : {{ activite.pending }} · Évalués : {{ activite.reviewed }}</span></a>{% else %}<p>Aucune activité accessible.</p>{% endfor %}</div></section>
+{% endblock %}

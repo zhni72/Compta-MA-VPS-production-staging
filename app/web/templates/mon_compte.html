@@ -6,7 +6,9 @@
   <div class="body">
     <p><strong>Nom :</strong> {{ user.full_name }}</p>
     <p><strong>Adresse e-mail :</strong> {{ user.email }}</p>
-    <p><strong>Profil :</strong> {% if user.is_superadmin %}Superadministrateur{% else %}{% for role in workspace_role_codes | sort %}{{ ROLE_LABELS_WEB.get(role, role) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p>
+    <p><strong>Fonction :</strong> {{ identity_view.functions|join(" · ") or ("Utilisateur sans affectation active" if not identity_view.roles else "Utilisateur comptable") }}</p>
+    <p><strong>Habilitations comptables effectives (tous dossiers autorisés) :</strong> {{ identity_view.roles|join(" · ") or "Aucun droit comptable direct" }}</p>
+    <p><strong>Statut du compte :</strong> {{ identity_view.state_label }}</p>
   </div>
 </div>
 <div class="card">

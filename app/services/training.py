@@ -126,9 +126,24 @@ def etats(db, space, membre=None):
         droit = "suspendu"
     else:
         droit = "formateur" if membre.kind == "trainer" else "stagiaire"
+    label = DROIT_LABELS[droit]
+    if droit == 'suspendu':
+        if operationnel != 'ouvert':
+            label = {
+                'archive': 'Accès fermé — formation archivée',
+                'termine': 'Accès terminé',
+                'planifie': 'Accès à venir',
+                'non_ouvert': 'Accès non ouvert — brouillon',
+                'parent_indisponible': 'Accès fermé — groupe parent indisponible',
+            }.get(operationnel, 'Accès indisponible — ' + OPERATIONNEL_LABELS[operationnel])
+        else:
+            from app.services.identity_display import account_state, state_label
+            identite = db.get(User, membre.user_id)
+            state = account_state(identite) if identite is not None else 'inactif'
+            label = 'Accès indisponible — compte ' + state_label(state).lower() if state != 'actif' else 'Accès indisponible — habilitation non effective'
     return {"enregistre": enregistre, "enregistre_label": ENREGISTRE_LABELS[enregistre],
             "operationnel": operationnel, "operationnel_label": OPERATIONNEL_LABELS[operationnel],
-            "droit": droit, "droit_label": DROIT_LABELS[droit],
+            "droit": droit, "droit_label": label,
             "droit_effectif": droit in ("formateur", "stagiaire")}
 
 

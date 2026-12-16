@@ -71,11 +71,11 @@
 {% if platform %}
 <p>Exercices : {{ years.get(s.company_id,[]) | join(' / ') }} · Modèle initial : vierge</p>
 <p>Stagiaires avec accès actif : {{ active_learners.get(s.id,0) }}{% if s.max_learners %} / {{ s.max_learners }}{% endif %}</p>
-{% set d = droits(s, members.get(s.id, [])) %}<p>Droits effectifs : {{ d.actifs }} accès actif(s){% if d.suspendus %} · {{ d.suspendus }} suspendu(s) (conditions non remplies){% endif %}{% if d.revoques %} · {{ d.revoques }} révoqué(s){% endif %}</p>
+{% set d = droits(s, members.get(s.id, [])) %}<p>Droits effectifs : {{ d.actifs }} accès actif(s){% if d.suspendus %} · {{ d.suspendus }} accès non disponibles (voir les causes par participant){% endif %}{% if d.revoques %} · {{ d.revoques }} révoqué(s){% endif %}</p>
 <details><summary>Participants et gestion de la formation</summary><p class="ws-prose">{{ s.description }}</p><p class="ws-prose">{{ s.objectives }}</p>
 {% if not s.archived_at and now < s.ends_at %}<details><summary>Modifier la description et les objectifs</summary><form method="post" action="/formation/{{ s.id }}/contenu"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Description <textarea name="description" maxlength="4000">{{ s.description }}</textarea></label><label>Objectifs <textarea name="objectives" maxlength="4000">{{ s.objectives }}</textarea></label><button class="btn">Enregistrer</button></form></details>{% endif %}
 {% if s.draft and not s.archived_at and now < s.ends_at %}<form method="post" action="/formation/{{ s.id }}/activer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Activer l'espace</button></form>{% endif %}
-{% for m,name in members.get(s.id,[]) %}<div class="ws-member"><p>{{ name }} — {{ 'Formateur responsable' if m.kind=='trainer' and s.responsible_trainer_id==m.user_id else ('Formateur' if m.kind=='trainer' else 'Stagiaire') }}{% if m.revoked %} (révoqué){% endif %}</p>
+{% for m,name in members.get(s.id,[]) %}<div class="ws-member"><p>{{ name }} — {{ 'Formateur responsable' if m.kind=='trainer' and s.responsible_trainer_id==m.user_id else ('Formateur' if m.kind=='trainer' else 'Stagiaire') }} — {{ etats(s,m).droit_label }}</p>
 {% if not m.revoked and not s.archived_at and now < s.ends_at %}<details><summary>Révoquer l'accès</summary><form method="post" action="/formation/{{ s.id }}/membres/{{ m.user_id }}/revoquer">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Révoquer</button></form></details>{% endif %}
 </div>{% endfor %}

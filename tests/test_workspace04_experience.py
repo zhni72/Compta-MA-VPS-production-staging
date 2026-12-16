@@ -105,4 +105,4 @@ def test_workspace_search_is_platform_only(db,client,ctx):
     r=client.get('/parametres/espaces');assert r.status_code==200 and 'data-select-filter' in r.text and 'Responsable UX' in r.text
     signed_in(db,client,manager)
     r=client.get('/parametres/espaces');assert r.status_code==200 and 'data-select-filter' not in r.text
-    assert 'Responsable d’organisation' in r.text
+    assert 'Responsable fiduciaire' in r.text

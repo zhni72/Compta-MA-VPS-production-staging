@@ -141,6 +141,7 @@ from app.web.deps import (
     exiger_action,
     format_amount,
     get_web_company,
+    get_personal_company,
     get_web_user,
     login_user,
     logout_user,
@@ -359,12 +360,30 @@ def tableau_de_bord(
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     from app.services.workspace_admin import managed_organizations
+    from app.services.training import visible_spaces, activity_summary, TrainingDenied
+    from app.models.workspace import OrganizationMembership
+    assigned = accessible_company_ids(db, user.id)
+    managed = managed_organizations(db, user.id)
+    platform = is_platform_admin(db, user.id)
+    if not assigned and (managed or platform):
+        ids = [o.id for o in managed]
+        companies = list(db.scalars(select(Company).where(Company.organization_id.in_(ids))))
+        memberships = list(db.scalars(select(OrganizationMembership).where(OrganizationMembership.organization_id.in_(ids), OrganizationMembership.is_active.is_(True))))
+        return render(request, 'accueil_professionnel.html', user=user, title='Tableau de bord professionnel', active='tableau-de-bord', organisations=managed, dossiers_actifs=sum(c.is_active for c in companies), dossiers_archives=sum(not c.is_active for c in companies), appartenances=len(memberships))
+    if not platform and not managed and not request.cookies.get(COMPANY_COOKIE):
+        spaces = visible_spaces(db, user.id)
+        if spaces and assigned and assigned <= {space.company_id for space in spaces}:
+            activities = []
+            for space in spaces:
+                try:
+                    activities.append((space, activity_summary(db, user.id, space.id)))
+                except TrainingDenied:
+                    continue
+            return render(request, 'accueil_pedagogique.html', user=user, title='Tableau de bord pédagogique', active='tableau-de-bord', activities=activities)
     try:
         company = get_web_company(request, db, user)
     except NotAuthorized:
         # L'administration d'organisation ne confère aucun accès comptable.
-        if managed_organizations(db, user.id):
-            return RedirectResponse('/parametres/espaces', status_code=303)
         if not accessible_company_ids(db, user.id):
             return render(request, "aucun_dossier.html", user=user, title="Mon espace", active="tableau-de-bord")
         # A stale or foreign dossier cookie must never select another dossier silently.
@@ -435,6 +454,7 @@ def tableau_de_bord(
         active="tableau-de-bord",
         year=exercice,
         today=date.today(),
+        periode_debut=debut, periode_fin=fin,
         resultat=cpc["resultat"],
         total_produits=cpc["total_produits"],
         total_charges=cpc["total_charges"],
@@ -1803,10 +1823,12 @@ def creer_exercice(
 def page_utilisateurs(
     request: Request,
     user: User = Depends(get_web_user),
-    company: Company | None = Depends(get_web_company),
+    company: Company | None = Depends(get_personal_company),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     from app.models import COMPTE_STATUT_LABELS, UserTotp
+    from app.services.identity_display import identity_display
+    from app.models.workspace import PlatformAdminAssignment
 
     utilisateurs = db.execute(select(User).order_by(User.id)).scalars().all()
     roles = db.execute(select(Role).order_by(Role.id)).scalars().all()
@@ -1826,6 +1848,8 @@ def page_utilisateurs(
         utilisateurs=utilisateurs,
         roles=roles,
         workspace_user_roles={u.id: sorted(any_effective_roles(db, u.id)) for u in utilisateurs},
+        identity_views={u.id: identity_display(db, u) for u in utilisateurs},
+        platform_identity_ids={u.id for u in utilisateurs if u.is_superadmin or db.get(PlatformAdminAssignment, u.id) is not None},
         workspace_platform_users={u.id for u in utilisateurs if is_platform_admin(db, u.id)},
         mfa_actifs=mfa_actifs,
         statuts=COMPTE_STATUT_LABELS,
@@ -1885,9 +1909,17 @@ def creer_compte_utilisateur(
 # ---------------------------------------------------------------------------
 # Administration du cycle de vie des comptes (LAC-IAM-01 §6C, ADMIN + CSRF)
 # ---------------------------------------------------------------------------
-def _cible_compte(db: Session, user_id: int, admin: User) -> User | RedirectResponse:
+def _cible_compte(db: Session, user_id: int, admin: User, *, lock=True) -> User | RedirectResponse:
     """Résout un compte administrable (jamais soi-même pour ces actions)."""
-    cible = db.get(User, user_id)
+    # Lock actor and target in a deterministic order: simultaneous administrators
+    # cannot both suspend each other using a stale actor status.
+    if lock:
+        rows = list(db.scalars(select(User).where(User.id.in_({admin.id, user_id})).order_by(User.id).with_for_update().execution_options(populate_existing=True)))
+        if not is_platform_admin(db, admin.id):
+            raise NotAuthorized()
+        cible = next((row for row in rows if row.id == user_id), None)
+    else:
+        cible = db.get(User, user_id, populate_existing=True)
     if cible is None:
         return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
     if cible.is_superadmin and not admin.is_superadmin:
@@ -1912,10 +1944,24 @@ def _notifier_changement(db: Session, cible: User, detail: str) -> None:
                 body_html=html, kind="sensible")
 
 
+def _confirmer_cycle_compte(db, user, password, code):
+    from app.web.workspaces import _confirm_professional
+    _confirm_professional(db, user, password, code)
+    # The existing proof consumes a TOTP; commit it before acquiring target lock.
+    db.commit()
+
+
+def _refus_cycle(db, message):
+    db.rollback()
+    return redirect_to('/parametres/utilisateurs', message, 'error')
+
+
 @router.post("/parametres/utilisateurs/{user_id}/suspendre", dependencies=[Depends(exiger_action("admin"))])
 def suspendre_compte(
     request: Request,
     user_id: int,
+    reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
@@ -1924,11 +1970,17 @@ def suspendre_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
         return cible
+    from app.services.identity_display import account_state
+    if account_state(cible) != "actif":
+        return _refus_cycle(db, "Seul un compte actif peut être suspendu.")
     cible.status = COMPTE_SUSPENDU
-    revoquees = revoke_all_user_sessions(db, cible.id, "account_suspended")
+    revoquees = revoke_all_user_sessions(db, cible.id, "account_suspended", commit=False)
     _notifier_changement(db, cible, "Votre compte LACOMPTA a été suspendu par l'administrateur.")
     log_action(db, action="ACCOUNT_SUSPENDED", entity="User", entity_id=cible.id,
                user_id=user.id, payload={"sessions_revoquees": revoquees},
@@ -1941,6 +1993,8 @@ def suspendre_compte(
 def activer_compte(
     request: Request,
     user_id: int,
+    reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
@@ -1949,9 +2003,17 @@ def activer_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
         return cible
+    from datetime import datetime, timezone
+    if (cible.status != 'suspendu' or not cible.is_active
+            or (cible.expires_at is not None and cible.expires_at.replace(tzinfo=None) <= datetime.now(timezone.utc).replace(tzinfo=None))
+            or (cible.created_via_request_id is not None and cible.email_verified_at is None)):
+        return _refus_cycle(db, "Réactivation refusée : seul un compte suspendu, non expiré et éligible peut être réactivé ici.")
     cible.status = COMPTE_ACTIF
     _notifier_changement(db, cible, "Votre compte LACOMPTA est de nouveau actif.")
     log_action(db, action="ACCOUNT_ACTIVATED", entity="User", entity_id=cible.id,
@@ -1964,6 +2026,8 @@ def activer_compte(
 def expirer_compte(
     request: Request,
     user_id: int,
+    reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
@@ -1972,11 +2036,20 @@ def expirer_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
         return cible
+    from app.models.workspace import PlatformAdminAssignment
+    if cible.is_superadmin or db.get(PlatformAdminAssignment, cible.id) is not None:
+        return _refus_cycle(db, "Expiration d’un administrateur plateforme : procédure dédiée requise.")
+    from app.services.identity_display import account_state
+    if account_state(cible) != "actif":
+        return _refus_cycle(db, "Seul un compte actif peut être expiré.")
     cible.status = COMPTE_EXPIRE
-    revoquees = revoke_all_user_sessions(db, cible.id, "account_expired")
+    revoquees = revoke_all_user_sessions(db, cible.id, "account_expired", commit=False)
     _notifier_changement(db, cible, "Votre accès LACOMPTA a expiré.")
     log_action(db, action="ACCOUNT_EXPIRED", entity="User", entity_id=cible.id,
                user_id=user.id, payload={"sessions_revoquees": revoquees},
@@ -1990,6 +2063,8 @@ def prolonger_compte(
     request: Request,
     user_id: int,
     jours: int = Form(30),
+    reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
@@ -2000,18 +2075,22 @@ def prolonger_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
     if isinstance(cible, RedirectResponse):
         return cible
-    jours = max(1, min(int(jours or 30), 365))
+    from app.models.workspace import PlatformAdminAssignment
+    if cible.is_superadmin or db.get(PlatformAdminAssignment, cible.id) is not None:
+        return _refus_cycle(db, "Échéance d’un administrateur plateforme : procédure dédiée requise.")
+    from app.services.identity_display import account_state
     maintenant = datetime.now(timezone.utc).replace(tzinfo=None)
-    base = cible.expires_at.replace(tzinfo=None) if cible.expires_at else maintenant
-    if base < maintenant:
-        base = maintenant
-    from datetime import timedelta
-
-    cible.expires_at = base + timedelta(days=jours)
-    cible.status = COMPTE_ACTIF
+    if account_state(cible, maintenant) != COMPTE_ACTIF or cible.expires_at is None:
+        return _refus_cycle(db, "Prolongation réservée aux comptes actifs avec échéance future. Aucun changement de statut.")
+    if not 1 <= jours <= 365:
+        return _refus_cycle(db, "Durée invalide (1 à 365 jours).")
+    cible.expires_at = cible.expires_at + timedelta(days=jours)
     log_action(db, action="ACCOUNT_EXTENDED", entity="User", entity_id=cible.id,
                user_id=user.id, payload={"jours": jours},
                ip_address=get_client_ip(request))
@@ -2021,10 +2100,45 @@ def prolonger_compte(
     )
 
 
+@router.post('/parametres/utilisateurs/{user_id}/echeance', dependencies=[Depends(exiger_action('admin'))])
+def definir_echeance(request: Request, user_id: int, echeance: date = Form(...), reauth_password: str = Form(''), reauth_code: str = Form(''), user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    from datetime import datetime, timezone, time
+    from app.services.identity_display import account_state
+    from app.core.audit import log_action
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    from app.models.workspace import PlatformAdminAssignment
+    if cible.is_superadmin or db.get(PlatformAdminAssignment, cible.id) is not None:
+        return _refus_cycle(db, "Échéance d’un administrateur plateforme : procédure dédiée requise.")
+    moment = datetime.now(timezone.utc).replace(tzinfo=None)
+    if account_state(cible, moment) != 'actif' or not moment.date() <= echeance <= moment.date() + timedelta(days=365):
+        return _refus_cycle(db, 'Échéance refusée : compte actif et date dans les 365 prochains jours requis.')
+    avant = cible.expires_at.isoformat() if cible.expires_at else None
+    cible.expires_at = datetime.combine(echeance, time(23, 59, 59))
+    log_action(db, action='ACCOUNT_DEADLINE_SET', entity='User', entity_id=cible.id, user_id=user.id, payload={'avant': avant, 'apres': cible.expires_at.isoformat()}, ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to('/parametres/utilisateurs', 'Échéance UTC enregistrée, statut inchangé.')
+
+
+@router.get('/parametres/utilisateurs/{user_id}/sessions', response_class=HTMLResponse, dependencies=[Depends(exiger_action('admin'))])
+def consulter_sessions_compte(request: Request, user_id: int, user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    from app.services.sessions import list_active_sessions
+    cible = _cible_compte(db, user_id, user, lock=False)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    return render(request, 'admin_sessions_compte.html', user=user, title='Sessions du compte', active='utilisateurs', cible=cible, sessions=list_active_sessions(db, cible.id))
+
+
 @router.post("/parametres/utilisateurs/{user_id}/revoquer-sessions", dependencies=[Depends(exiger_action("admin"))])
 def revoquer_sessions_compte(
     request: Request,
     user_id: int,
+    reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
@@ -2032,10 +2146,13 @@ def revoquer_sessions_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    cible = db.get(User, user_id)
-    if cible is None:
-        return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")
-    revoquees = revoke_all_user_sessions(db, cible.id, "revoked_by_admin")
+    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    revoquees = revoke_all_user_sessions(db, cible.id, "revoked_by_admin", commit=False)
     log_action(db, action="SESSIONS_REVOKED_BY_ADMIN", entity="User",
                entity_id=cible.id, user_id=user.id,
                payload={"sessions_revoquees": revoquees},

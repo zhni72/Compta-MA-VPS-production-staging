@@ -824,12 +824,26 @@ class TestAdminComptes:
         db.commit()
         return cible
 
-    def test_suspendre_activer(self, client, db: Session, ctx: dict):
+    def _session_cycle(self, client, db, ctx):
+        from app.web.deps import SESSION_COOKIE
+        secret = _activer_mfa(db, ctx["user"])
+        client.cookies.set(SESSION_COOKIE, create_session(db, ctx["user"], mfa_passed=True))
+        return secret
+
+    @staticmethod
+    def _preuve_cycle(secret, offset=0):
+        return {"reauth_password": "MotDePasse123", "reauth_code": totp_service.code_at(secret, totp_service.current_counter() + offset)}
+
+    def test_suspendre_activer(self, client, db: Session, ctx: dict, monkeypatch):
         cible = self._cible(db, ctx)
         create_session(db, cible)
-        _connecter(client)
+        secret = self._session_cycle(client, db, ctx)
+        # Freeze TOTP clock for a deterministic pair of distinct valid counters.
+        import time
+        horloge = time.time()
+        monkeypatch.setattr(totp_service, "time", type("Clock", (), {"time": staticmethod(lambda: horloge)}))
         reponse = client.post(f"/parametres/utilisateurs/{cible.id}/suspendre",
-                              follow_redirects=False)
+                              data=self._preuve_cycle(secret, -1), follow_redirects=False)
         assert reponse.status_code == 303
         db.refresh(cible)
         assert cible.status == "suspendu"
@@ -841,27 +855,31 @@ class TestAdminComptes:
             follow_redirects=False)
         assert reponse.status_code == 200  # page login + message, pas de session
         reponse = client.post(f"/parametres/utilisateurs/{cible.id}/activer",
-                              follow_redirects=False)
+                              data=self._preuve_cycle(secret), follow_redirects=False)
         assert reponse.status_code == 303
         db.refresh(cible)
         assert cible.status == COMPTE_ACTIF
 
     def test_prolonger(self, client, db: Session, ctx: dict):
         cible = self._cible(db, ctx)
-        _connecter(client)
+        secret = self._session_cycle(client, db, ctx)
+        # New contract: prolongation applies only to a finite, future deadline.
+        initial = _naif(datetime.now(UTC)) + timedelta(days=10)
+        cible.expires_at = initial
+        db.commit()
         reponse = client.post(f"/parametres/utilisateurs/{cible.id}/prolonger",
-                              data={"jours": "45"}, follow_redirects=False)
+                              data={**self._preuve_cycle(secret), "jours": "45"}, follow_redirects=False)
         assert reponse.status_code == 303
         db.refresh(cible)
-        assert cible.expires_at is not None and cible.status == COMPTE_ACTIF
+        assert cible.expires_at == initial + timedelta(days=45) and cible.status == COMPTE_ACTIF
 
     def test_revoquer_sessions(self, client, db: Session, ctx: dict):
         cible = self._cible(db, ctx)
         create_session(db, cible)
         create_session(db, cible)
-        _connecter(client)
+        secret = self._session_cycle(client, db, ctx)
         reponse = client.post(f"/parametres/utilisateurs/{cible.id}/revoquer-sessions",
-                              follow_redirects=False)
+                              data=self._preuve_cycle(secret), follow_redirects=False)
         assert reponse.status_code == 303
         assert list_active_sessions(db, cible.id) == []
 
@@ -929,9 +947,9 @@ class TestAdminComptes:
                           ).scalar_one_or_none() is not None
 
     def test_action_sur_soi_refusee(self, client, db: Session, ctx: dict):
-        _connecter(client)
+        secret = self._session_cycle(client, db, ctx)
         reponse = client.post(f"/parametres/utilisateurs/{ctx['user'].id}/suspendre",
-                              follow_redirects=False)
+                              data=self._preuve_cycle(secret), follow_redirects=False)
         assert reponse.status_code == 303
         db.refresh(ctx["user"])
         assert (ctx["user"].status or COMPTE_ACTIF) == COMPTE_ACTIF

@@ -15,76 +15,39 @@
   </div>
 </div>
 
-<div class="card">
-  <header><span>Comptes existants</span></header>
-  <div class="body tight table-wrap">
-    <table class="data">
-      <thead>
-        <tr><th>ID</th><th>Nom</th><th>E-mail</th><th>Rôles</th><th class="center">Statut</th><th class="center">MFA</th><th>Expire le</th><th>Actions</th></tr>
-      </thead>
-      <tbody>
-        {% for u in utilisateurs %}
-        <tr>
-          <td>{{ u.id }}</td>
-          <td>{{ u.full_name }}</td>
-          <td class="code">{{ u.email }}</td>
-          <td>
-            {% if u.id in workspace_platform_users %}<span class="badge badge-blue">Plateforme</span>{% endif %}
-            {% for code in workspace_user_roles.get(u.id, []) | sort %}
-            <span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(code, code) }}</span>
-            {% endfor %}
-          </td>
-          <td class="center">{{ statuts.get(u.status or 'actif', u.status) }}</td>
-          <td class="center">{{ 'Oui' if u.id in mfa_actifs else 'Non' }}</td>
-          <td class="date-cell">{{ u.expires_at.strftime('%d/%m/%Y') if u.expires_at else '—' }}</td>
-          <td style="white-space:normal; min-width:260px">
-            {% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) %}
-            {% if u.status == 'suspendu' or not u.is_active %}
-            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/activer" style="display:inline">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="btn btn-small btn-success">Activer</button>
-            </form>{% endif %}
-            {% else %}
-            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/suspendre" style="display:inline">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="btn btn-small">Suspendre</button>
-            </form>{% endif %}
-            {% endif %}
-            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/prolonger" style="display:inline">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="hidden" name="jours" value="30">
-              <button type="submit" class="btn btn-small" title="Prolonger de 30 jours">+30 j</button>
-            </form>{% endif %}
-            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/revoquer-sessions" style="display:inline">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="btn btn-small" title="Fermer toutes ses sessions">Sessions</button>
-            </form>{% endif %}
-            {# LAC-IAM-02 §S03 : ré-initialisation MFA administrée — ré-authentification
-               (mot de passe + code TOTP si le compte admin est enrôlé) et motif
-               obligatoire ; un code d'autorisation à usage unique est affiché ensuite. #}
-            {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa" style="display:inline-block; white-space:normal; margin-top:4px"
-                  onsubmit="return confirm('Réinitialiser la MFA de {{ u.email }} ? Son ancien second facteur sera révoqué et ses sessions fermées. Un code d\'autorisation à usage unique sera affiché.');">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="password" name="reauth_password" placeholder="Votre mot de passe" required style="width:130px" autocomplete="current-password">
-              <input type="text" name="reauth_code" placeholder="Code TOTP (si actif)" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width:130px">
-              <input type="text" name="motif" placeholder="Motif (10 car. min.)" required minlength="10" maxlength="200" style="width:150px">
-              <button type="submit" class="btn btn-small btn-danger">Reset MFA</button>
-            </form>{% endif %}
-            {% else %}
-            <span class="field-help">{{ "Votre compte" if u.id == user.id else "Compte protégé" }}</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
+{% macro proof(prefix, motif=false) %}
+<label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" required></label>
+<label>Nouveau code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+{% if motif %}<label>Motif (10 caractères minimum) <input name="motif" required minlength="10" maxlength="200"></label>{% endif %}
+{% endmacro %}
+{% macro cycle(u, endpoint, label, css='btn') %}
+<details><summary>{{ label }}</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/{{ endpoint }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{% if endpoint=='prolonger' %}<label>Durée (jours) <input type="number" name="jours" min="1" max="365" value="30" required></label>{% endif %}
+{% if endpoint=='echeance' %}<label>Dernier jour d’accès (UTC) <input type="date" name="echeance" required></label>{% endif %}
+{{ proof(endpoint) }}<button type="submit" class="{{ css }}">Confirmer : {{ label }}</button></form></details>
+{% endmacro %}
+<div class="ws-filter"><label for="user-search">Rechercher une identité</label><input id="user-search" type="search" data-filter="iam-user" placeholder="Nom, adresse e-mail, fonction ou statut"><p class="ws-filter-result" data-filter-result="iam-user" role="status"></p></div>
+<div class="card"><header><span>Comptes existants — fonctions et accès effectifs</span></header><div class="body tight table-wrap">
+<table class="data"><thead><tr><th>Identité</th><th>Fonctions et habilitations</th><th>Statut du compte</th><th>Sécurité</th><th>Échéance UTC</th><th>Gestion</th></tr></thead><tbody>
+{% for u in utilisateurs %}{% set v=identity_views[u.id] %}<tr class="iam-user" data-filter-text="{{ u.full_name }} {{ u.email }} {{ v.label }} {{ v.state_label }}">
+<td><strong>{{ u.full_name }}</strong><br>{{ u.email }}<br><span class="field-help">ID {{ u.id }}</span></td>
+<td>{{ v.functions|join(' · ') or ('Utilisateur comptable' if v.roles else v.label) }}{% if v.roles %}<br><span class="field-help">{{ v.roles|join(' · ') }}</span>{% endif %}</td>
+<td>{{ v.state_label }}</td><td>MFA : {{ 'Enrôlée' if u.id in mfa_actifs else 'Non enrôlée' }}<br>E-mail : {{ 'Vérifié' if u.email_verified_at else 'Non vérifié' }}</td>
+<td class="date-cell">{{ u.expires_at.strftime('%d/%m/%Y %H:%M') if u.expires_at else 'Sans échéance' }}</td>
+<td>{% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) and can_web_action(user,'admin') %}
+<a class="btn btn-small" href="/parametres/utilisateurs/{{ u.id }}/sessions">Consulter les sessions</a>
+<details><summary>Gérer le compte</summary>
+{% if v.state=='actif' %}{{ cycle(u,'suspendre','Suspendre le compte','btn btn-danger') }}{% if u.id not in platform_identity_ids %}{{ cycle(u,'expirer','Expirer le compte','btn btn-danger') }}{% if u.expires_at %}{{ cycle(u,'prolonger','Prolonger l’échéance') }}{% endif %}{{ cycle(u,'echeance','Définir une échéance') }}{% endif %}
+{% elif v.state=='suspendu' and u.is_active %}{{ cycle(u,'activer','Réactiver le compte') }}{% else %}<p>Compte non éligible à une réactivation ordinaire. Contacter l’assistance.</p>{% endif %}
+{{ cycle(u,'revoquer-sessions','Révoquer toutes les sessions','btn btn-danger') }}
+<details><summary>Réinitialiser la MFA</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Révoque le second facteur et les sessions, puis délivre une autorisation de ré-enrôlement à usage unique.</p>{{ proof('mfa',true) }}<button type="submit" class="btn btn-danger">Confirmer la réinitialisation MFA</button></form></details>
+</details>{% else %}<span class="field-help">{{ 'Votre compte' if u.id==user.id else 'Compte protégé' }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>
 
 <div class="grid cols-2">
   <div class="card">
     <header><span>Créer un utilisateur</span></header>
-    {% if can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs">
+    {% if company and can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
         <div class="form-grid cols-2">
@@ -132,7 +95,7 @@
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Créer l'utilisateur</button>
       </div>
-    </form>{% endif %}
+    </form>{% else %}<div class="body">Sélectionnez un dossier autorisé ou utilisez les invitations professionnelles et pédagogiques.</div>{% endif %}
   </div>
 
   <div class="card">
@@ -141,7 +104,9 @@
       <table class="data">
         <thead><tr><th>Opération</th><th>Rôles autorisés</th></tr></thead>
         <tbody>
-          <tr><td>Consulter les écrans et les états</td><td>Tous les rôles</td></tr>
+          <tr><td>Consulter les écrans et les états</td><td>Rôle comptable effectif dans un dossier autorisé</td></tr>
+          <tr><td>Gérer une organisation</td><td>Responsable habilité ou administrateur plateforme, sans accès comptable implicite</td></tr>
+          <tr><td>Formation</td><td>Affectation active, espace ouvert et droits pédagogiques effectifs</td></tr>
           <tr><td>Créer un tiers</td><td>Admin, Expert-comptable, Comptable, Commercial</td></tr>
           <tr><td>Créer une facture</td><td>Admin, Expert-comptable, Comptable, Commercial</td></tr>
           <tr><td>Valider / annuler une facture</td><td>Admin, Expert-comptable, Comptable</td></tr>

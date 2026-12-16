@@ -4,7 +4,7 @@
 <div class="page-head ws-hero">
   <div>
     <p class="ws-eyebrow">Comptabilité · Synthèse</p><h1>Tableau de bord</h1>{% if company %}<p class="ws-company">{{ company.name }}</p>{% endif %}
-    <div class="breadcrumb">Exercice {{ year }} &middot; situation au {{ today | date_fr }}</div>
+    <div class="breadcrumb">Exercice {{ year }}{% if periode_debut is defined %} · Du {{ periode_debut | date_fr }} au {{ periode_fin | date_fr }}{% endif %} · Consulté le {{ today | date_fr }}</div>
   </div>
   <div class="actions">
     {% if can_web_action(user, "sales") %}<a class="btn btn-primary" href="/factures/nouvelle?type=vente">+ Facture de vente</a>{% endif %}
@@ -43,7 +43,7 @@
   <div class="kpi">
     <div class="label">Créances clients</div>
     <div class="value">{{ creances_clients | money }}</div>
-    <div class="hint">{{ nb_factures_impayees }} facture(s) non réglée(s)</div>
+    <div class="hint">Solde comptable des comptes 342 — exercice {{ year }}</div>
   </div>
   <div class="kpi">
     <div class="label">Dettes fournisseurs</div>
@@ -135,7 +135,7 @@
 
 <div class="grid cols-2 ws-dashboard-followup">
   <div class="card">
-    <header><span>Factures non réglées — tous exercices</span></header>
+    <header><span>Factures non réglées — achats et ventes, tous exercices ({{ nb_factures_impayees }})</span></header>
     <div class="body tight table-wrap ws-invoice-table">
       <table class="data ws-invoice-data">
         <thead><tr><th>N°</th><th>Tiers</th><th>Échéance</th><th class="num">Reste à payer</th></tr></thead>
@@ -153,7 +153,7 @@
         </tbody>
       </table>
     </div>
-    <ul class="ws-invoice-list" role="list" aria-label="Factures non réglées — tous exercices">
+    <ul class="ws-invoice-list" role="list" aria-label="Factures non réglées — achats et ventes, tous exercices ({{ nb_factures_impayees }})">
       {% for f in factures_impayees %}
       <li class="ws-invoice-item">
         <a class="ws-invoice-reference" href="/factures/{{ f.id }}">{{ f.number }}</a>

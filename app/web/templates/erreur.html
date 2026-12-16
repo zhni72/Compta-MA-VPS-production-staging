@@ -6,7 +6,7 @@
     <h1>{{ code }} — {{ title }}</h1>
     <div class="breadcrumb"><a href="/">Accueil</a> &middot; {{ title }}</div>
   </div>
-  <div class="actions"><a class="btn btn-primary" href="/">Retour au tableau de bord</a>
+  <div class="actions"><a class="btn btn-primary" href="/">Retour à mon espace</a>
     {% if csrf_token %}<form method="post" action="/deconnexion"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Déconnexion / Changer de compte</button></form>{% else %}<a class="btn" href="/connexion">Connexion</a>{% endif %}</div>
 </div>
 

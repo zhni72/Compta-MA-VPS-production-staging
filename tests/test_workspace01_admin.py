@@ -105,7 +105,7 @@ def test_admin_without_folder_lands_on_management(db):
         with TestClient(app) as c:
             c.cookies.set('compta_session',token)
             r=c.get('/',follow_redirects=False)
-            assert r.status_code==303 and r.headers['location']=='/parametres/espaces'
+            assert r.status_code==200 and 'Tableau de bord professionnel' in r.text and 'Gérer mes organisations' in r.text
             assert c.get('/parametres/espaces').status_code==200
             assert c.get('/factures?type=achat',follow_redirects=False).status_code==403
     finally:

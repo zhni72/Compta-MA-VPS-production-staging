@@ -569,6 +569,8 @@ def render(
     # never infer roles or access to a dossier from a cookie or an error target.
     if user is None and template == "erreur.html":
         user = getattr(request.state, "verified_identity", None)
+    from app.services.identity_display import identity_display
+    identity_view = identity_display(db, user) if authenticated else None
     return templates.TemplateResponse(
         request,
         template,
@@ -584,6 +586,7 @@ def render(
             "workspace_admin": workspace_admin,
             "workspace_platform_admin": platform,
             "workspace_role_codes": roles,
+            "identity_view": identity_view,
             "workspace_org_manager": bool(managed and not platform),
             "workspace_dossiers": dossiers,
             "workspace_years": fiscal_years,

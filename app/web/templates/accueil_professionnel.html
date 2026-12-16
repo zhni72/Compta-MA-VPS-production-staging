@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head ws-hero"><div><p class="ws-eyebrow">Espace professionnel</p><h1>Tableau de bord professionnel</h1><p>Synthèse de votre périmètre administrable, sans attribution de droits comptables.</p></div><a class="btn btn-primary" href="/parametres/espaces">Gérer mes organisations</a></div>
+<div class="grid cols-3 ws-kpi-grid"><div class="kpi"><div class="label">Organisations administrables</div><div class="value">{{ organisations|length }}</div></div><div class="kpi"><div class="label">Dossiers actifs / archivés</div><div class="value">{{ dossiers_actifs }} / {{ dossiers_archives }}</div></div><div class="kpi"><div class="label">Appartenances actives</div><div class="value">{{ appartenances }}</div></div></div>
+<section class="ws-dashboard-section"><h2>Mon périmètre</h2><div class="ws-action-grid">{% for o in organisations %}<a class="ws-action" href="/parametres/espaces#org-{{ o.id }}"><strong>{{ o.name }}</strong><span>Consulter la gestion de l’organisation</span></a>{% else %}<p>Aucune organisation administrable.</p>{% endfor %}</div></section>
+{% if workspace_platform_admin %}<a class="btn" href="/parametres/utilisateurs">Utilisateurs &amp; rôles</a>{% endif %}
+{% if workspace_formation_available %}<a class="btn" href="/formation">Formation</a>{% endif %}
+{% endblock %}

@@ -61,11 +61,11 @@
       <details class="personal-menu" id="personal-menu">
         <summary aria-label="Menu personnel de {{ user.full_name }}">
           <span class="ws-avatar" aria-hidden="true">{{ (user.full_name or "U")[:1]|upper }}</span><span class="personal-menu-name">{{ user.full_name }}</span>
-          {% if workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% elif workspace_org_manager %}<span class="badge badge-blue">Responsable d’organisation</span>{% elif codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
+          {% if identity_view is defined and identity_view %}<span class="badge badge-blue">{{ (identity_view.functions or identity_view.roles or [identity_view.label])[0] }}</span>{% elif workspace_platform_admin %}<span class="badge badge-blue">Administrateur plateforme</span>{% elif workspace_org_manager %}<span class="badge badge-blue">Responsable d’organisation</span>{% elif codes_roles %}<span class="badge badge-blue">{{ ROLE_LABELS_WEB.get(codes_roles[0], codes_roles[0]) }}</span>{% endif %}
           <span aria-hidden="true">▾</span>
         </summary>
         <nav class="personal-menu-panel" aria-label="Espace personnel">
-          <p class="ws-personal-identity">{{ user.full_name }}</p>
+          <p class="ws-personal-identity">{{ user.full_name }}</p>{% if identity_view is defined and identity_view %}<p class="ws-personal-identity">{{ identity_view.label }}</p>{% endif %}
           <a href="/mon-compte">Mon profil</a>
           <a href="/mot-de-passe-oublie">Réinitialiser mon mot de passe</a>
           <a href="/sessions">Mes sessions</a>
@@ -95,7 +95,7 @@
   <nav class="sidebar" id="main-nav" aria-label="Navigation principale">
     <button type="button" class="nav-close" aria-controls="main-nav">Fermer le menu<span aria-hidden="true"> ✕</span></button>
     <p class="ws-nav-label">Espace de travail</p>
-    <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}" {% if active == 'tableau-de-bord' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Tableau de bord</a>
+    <a href="/" class="{{ 'active' if active == 'tableau-de-bord' }}" {% if active == 'tableau-de-bord' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>{{ identity_view.home if identity_view is defined and identity_view else "Accueil" if active != "tableau-de-bord" and not workspace_accounting_available and not workspace_admin and not workspace_formation_available else "Tableau de bord" }}</a>
     {% if workspace_formation_available %}<a href="/formation" class="{{ 'active' if active == 'formation' }}" {% if active == 'formation' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-5 9 5-9 5z M7 12v5l5 3 5-3v-5"/></svg>Formation</a>{% endif %}
 
     {% if workspace_admin %}<a href="/parametres/espaces" class="{{ 'active' if active == 'espaces' }}" {% if active == 'espaces' %}aria-current="page"{% endif %}><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18 M5 21V7h8v14 M13 21V3h6v18 M8 11h2 M8 15h2 M16 7h1 M16 11h1"/></svg>Organisations &amp; habilitations</a>{% endif %}
