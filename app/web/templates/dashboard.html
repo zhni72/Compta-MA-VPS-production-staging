@@ -26,9 +26,9 @@
     <div class="hint">Classe 6 &middot; exercice {{ year }}</div>
   </div>
   <div class="kpi">
-    <div class="label">TVA {{ tva_periode }} (régime {{ tva_regime }})</div>
-    <div class="value">{{ tva_a_payer | money }}</div>
-    <div class="hint">Collectée {{ tva_collectee | money }} &middot; déductible {{ tva_deductible | money }}</div>
+    <div class="label">Solde TVA comptable {{ tva_periode }}</div>
+    <div class="value">{{ tva_solde_comptable | money }}</div>
+    <div class="hint">4455 : {{ tva_collectee | money }} &middot; 3455 : {{ tva_deductible | money }} · non déclaratif</div>
   </div>
   <div class="kpi">
     <div class="label">Trésorerie (banque + caisse)</div>

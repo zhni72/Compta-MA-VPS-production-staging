@@ -16,8 +16,8 @@
       <button type="submit" class="btn">Afficher</button>
     </form>
     {% if dts %}
-    <a class="btn" href="/paie/dts.xml?year={{ exercice }}">⬇ DTS XML (EDI)</a>
-    <a class="btn" href="/paie/dts.pdf?year={{ exercice }}">Fiche DTS (PDF)</a>
+    <span class="btn" aria-disabled="true">DTS XML suspendu</span>
+    <a class="btn" href="/paie/dts.pdf?year={{ exercice }}">Contrôle DTS (PDF)</a>
     {% endif %}
   </div>
 </div>
@@ -38,16 +38,17 @@
       {% endif %}
     </div>
   </div>
-  <div class="kpi {{ 'positive' if dts else '' }}">
+  <div class="kpi">
     <div class="label">DTS « 9421 » {{ exercice }}</div>
     <div class="value" style="font-size:18px">
       {{ dts.totaux.nb_salaries if dts else '—' }} salarié(s)
     </div>
     <div class="hint">
       {% if dts %}
+      <p>Montants des bulletins, versements et catégories non qualifiés. Justificatifs structurés : {{ dts.justificatifs.pieces_valides_structure }}.</p>
       IR retenu {{ dts.totaux.ir_retenu | amount }} DH &middot;
       CNSS/AMO {{ dts.totaux.cnss_total | amount }} DH
-      {% else %}Préparez et validez la paie pour générer la déclaration{% endif %}
+      {% else %}Préparez et validez la paie pour le contrôle préparatoire{% endif %}
     </div>
   </div>
 </div>
@@ -66,12 +67,12 @@
 </div>
 {% endif %}
 
-{% if dts and dts.avertissements %}
+{% if dts and dts.controles %}
 <div class="card">
   <header><span>Avertissements de la DTS</span></header>
   <div class="body">
     <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.8">
-      {% for message in dts.avertissements %}<li>{{ message }}</li>{% endfor %}
+      {% for controle in dts.controles %}<li>{{ controle.message }}</li>{% endfor %}
     </ul>
   </div>
 </div>
@@ -200,22 +201,23 @@
   </div>
 
   <div class="card">
-    <header><span>DTS « 9421 » {{ exercice }}</span></header>
+    <header><span>Contrôle DTS {{ exercice }} — non déposable</span></header>
     <div class="body">
       {% if dts %}
       <p style="font-size:12px; line-height:1.7">
         {{ dts.totaux.nb_salaries }} salarié(s) &middot; brut {{ dts.totaux.brut_imposable | amount }} DH<br>
         IR retenu {{ dts.totaux.ir_retenu | amount }} DH &middot;
-        net {{ dts.totaux.net_a_payer | amount }} DH<br>
+        net imposable {{ dts.totaux.net_imposable | amount }} DH<br>
+        net à payer {{ dts.totaux.net_a_payer | amount }} DH<br>
         CNSS/AMO {{ dts.totaux.cnss_total | amount }} DH &middot;
         coût employeur {{ dts.totaux.cout_employeur | amount }} DH
       </p>
       <p style="font-size:12px">
-        <a class="btn btn-small" href="/paie/dts.xml?year={{ exercice }}">⬇ XML EDI</a>
-        <a class="btn btn-small" href="/paie/dts.pdf?year={{ exercice }}">Fiche PDF</a>
+    <span class="btn" aria-disabled="true">DTS XML suspendu</span>
+        <a class="btn btn-small" href="/paie/dts.pdf?year={{ exercice }}">Contrôle PDF</a>
       </p>
       {% else %}
-      <p style="font-size:12px">Aucune déclaration possible : validez d'abord la paie.</p>
+      <p style="font-size:12px">Aucun contrôle disponible : validez d’abord la paie. Le dépôt reste suspendu.</p>
       {% endif %}
       {% if dts_declarations %}
       <table class="data">

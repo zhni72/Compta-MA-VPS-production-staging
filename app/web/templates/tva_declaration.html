@@ -60,15 +60,15 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Déclaration de TVA</h1>
+    <h1>TVA — état préparatoire</h1>
     <div class="breadcrumb">
       <a href="/">Accueil</a> &middot; Fiscalité &middot; {{ libelle }}
-      &middot; échéance de dépôt : {{ declaration.echeance | date_fr }}
+      &middot; échéance indicative : {{ declaration.echeance | date_fr }}
     </div>
   </div>
   <div class="actions">
     <button class="btn" type="button" onclick="window.print()">Imprimer</button>
-    {% if company %}<a class="btn no-print" href="/parametres/societe">Régime : {{ company.vat_regime }}</a>{% endif %}
+    {% if company %}<a class="btn no-print" href="/parametres/societe">Périodicité actuelle : {{ company.vat_regime }}</a>{% endif %}
   </div>
 </div>
 
@@ -90,7 +90,7 @@
   <div class="periode">
     Période du {{ debut | date_fr }} au {{ fin | date_fr }} &middot;
     régime {{ company.vat_regime if company else '—' }} &middot;
-    échéance de dépôt : {{ declaration.echeance | date_fr }}
+    échéance indicative : {{ declaration.echeance | date_fr }}
   </div>
   {% if is_demo %}
   <div class="demo">
@@ -101,6 +101,32 @@
 </div>
 
 <div class="alert alert-warning" role="status">État comptable préparatoire : montants du grand livre, non validés pour transmission. Vérifier le fait générateur, les règlements, le droit à déduction et les crédits antérieurs avant toute déclaration.</div>
+
+{% if rapprochement is defined %}
+<div class="card">
+  <header><span>Rapprochement fiscal préparatoire — non déposable</span></header>
+  <div class="body table-wrap">
+    <p>Régime d'exigibilité non qualifié. Aucun montant fiscal définitif ni crédit à reporter n'est déterminé.</p>
+    {% if rapprochement.justificatifs is defined %}
+    <p>Justificatifs internes structurés : {{ rapprochement.justificatifs.pieces_valides_structure }} ;
+      invalides : {{ rapprochement.justificatifs.pieces_invalides_structure }}.
+      Historique de régime : {{ 'couverture documentée, non vérifiée' if rapprochement.justificatifs.regime_documente else 'absent, incomplet ou ambigu' }}.
+      Prorata : {{ 'couverture documentée, non vérifiée' if rapprochement.justificatifs.prorata_documente else 'absent, incomplet ou ambigu' }}.</p>
+    {% endif %}
+    <table class="data"><thead><tr><th>Source / hypothèse</th><th class="num">TVA (DH)</th></tr></thead><tbody>
+      <tr><td>Achats — mouvements 3455</td><td class="num">{{ rapprochement.tva_gl_3455 | amount }}</td></tr>
+      <tr><td>Achats — fraction payée (hypothèse 100 %)</td><td class="num">{{ rapprochement.achats_fraction_payee | amount }}</td></tr>
+      <tr><td>Relevé RD — paiements</td><td class="num">{{ rapprochement.rd_paiement_hypothese_100pct | amount if rapprochement.rd_paiement_hypothese_100pct is not none else 'Indisponible' }}</td></tr>
+      <tr><td>Écart grand livre / fraction payée</td><td class="num">{{ rapprochement.ecart_achats_gl_fraction_payee | amount }}</td></tr>
+      <tr><td>Ventes — mouvements 4455</td><td class="num">{{ rapprochement.tva_gl_4455 | amount }}</td></tr>
+      <tr><td>Ventes — facturation (pas le débit fiscal qualifié)</td><td class="num">{{ rapprochement.ventes_facturation | amount }}</td></tr>
+      <tr><td>Ventes — fraction encaissée</td><td class="num">{{ rapprochement.ventes_fraction_encaissee | amount }}</td></tr>
+    </tbody></table>
+    <p>{{ rapprochement.anomalies | length }} point(s) particuliers à rapprocher ; {{ rapprochement.anomalies_rd | length }} observation(s) RD.</p>
+    <ul>{% for limite in rapprochement.limites %}<li>{{ limite }}</li>{% endfor %}</ul>
+  </div>
+</div>
+{% endif %}
 
 {% if coherence and not coherence.coherent %}
 <div class="alert alert-warning" role="status">
@@ -116,31 +142,31 @@
   </ul>
 </div>
 {% elif coherence %}
-<div class="alert alert-success" role="status">{{ coherence.message }}</div>
+<div class="alert" role="status">{{ coherence.message }}</div>
 {% endif %}
 
 <div class="grid cols-4">
   <div class="kpi">
-    <div class="label">TVA collectée (4455)</div>
+    <div class="label">Mouvements TVA ventes (4455)</div>
     <div class="value">{{ declaration.tva_collectee | money }}</div>
-    <div class="hint">Sur les ventes de la période</div>
+    <div class="hint">Grand livre de la période</div>
   </div>
   <div class="kpi">
-    <div class="label">TVA déductible (3455)</div>
+    <div class="label">Mouvements TVA achats (3455)</div>
     <div class="value">{{ declaration.tva_deductible | money }}</div>
     <div class="hint">Mouvements comptables (achats, charges, immobilisations)</div>
   </div>
-  <div class="kpi {{ 'negative' if declaration.tva_a_payer > 0 else 'positive' }}">
-    <div class="label">{{ "Solde comptable positif" if declaration.tva_a_payer > 0 else "Solde comptable créditeur" }}</div>
+  <div class="kpi {{ 'negative' if declaration.tva_nette > 0 else 'positive' }}">
+    <div class="label">Solde net des mouvements TVA</div>
     <div class="value">
-      {{ (declaration.tva_a_payer if declaration.tva_a_payer > 0 else declaration.credit_tva_a_reporter) | money }}
+      {{ declaration.tva_nette | money }}
     </div>
-    <div class="hint">Net = collectée − déductible</div>
+    <div class="hint">Solde signé 4455 − 3455 ; ni dette ni crédit fiscal</div>
   </div>
   <div class="kpi">
     <div class="label">Chiffre d'affaires {{ exercice }}</div>
     <div class="value">{{ ca_annuel | money }}</div>
-    <div class="hint">Régime conseillé : {{ regime_conseille }}</div>
+    <div class="hint">Périodicité indicative : {{ regime_conseille }}</div>
   </div>
 </div>
 
@@ -185,8 +211,8 @@
 
   <div class="card">
     <header>
-      <span>Ventilation de la TVA par taux — ventes (collectée) et achats (déductible)</span>
-      <a class="btn btn-small btn-primary no-print" href="/tva/edi?year={{ exercice }}&quarter={{ quarter }}&month={{ month }}">Relevé des déductions (XML DGI)</a>
+      <span>Ventilation de la TVA par taux — ventes et achats facturés</span>
+      <a class="btn btn-small btn-primary no-print" href="/tva/edi?year={{ exercice }}&quarter={{ quarter }}&month={{ month }}">Contrôle préparatoire des déductions</a>
     </header>
     <div class="body tight table-wrap">
       <table class="data">
@@ -276,7 +302,7 @@
           {% endfor %}
         </tbody>
         <tfoot>
-          <tr><td colspan="4">TVA nette</td><td class="num">{{ declaration.tva_nette | amount }}</td></tr>
+          <tr><td colspan="4">Solde net comptable</td><td class="num">{{ declaration.tva_nette | amount }}</td></tr>
         </tfoot>
       </table>
     </div>

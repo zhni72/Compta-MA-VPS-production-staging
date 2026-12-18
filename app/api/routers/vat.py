@@ -15,15 +15,13 @@ from app.api.errors import http_error
 from app.db.session import get_db
 from app.models import Company, User, VatRate
 from app.services.accounting import AccountingError
+from app.services.vat_reconciliation import rapprochement_preparatoire, TVA_HOLD
 from app.services.edi_tva import (
     BASE_PERIODE_DEFAUT,
     EdiTvaError,
-    build_rd_xml,
     collect_rd_lines,
-    controle_taille,
     limite_lignes,
     regime_code,
-    xml_filename,
 )
 from app.services.pdf_documents import nom_fichier_pdf, pdf_bordereau_tva
 from app.services.vat import (
@@ -76,7 +74,7 @@ def regime(
     }
 
 
-@router.get("/return", summary="Declaration de TVA d'une periode (mois ou trimestre)")
+@router.get("/return", summary="État comptable TVA et rapprochement préparatoire (non déposable)")
 def get_return(
     year: int = Query(..., ge=2000, le=2100),
     month: int | None = Query(default=None, ge=1, le=12, description="Regime mensuel"),
@@ -85,13 +83,14 @@ def get_return(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict:
-    if month is None and quarter is None:
+    if (month is None) == (quarter is None):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Precisez le mois (regime mensuel) ou le trimestre (regime trimestriel)",
         )
     date_from, date_to = _resolve_period(year, month, quarter)
     result = vat_return(db, company.id, date_from, date_to)
+    result["rapprochement"] = rapprochement_preparatoire(db, company, date_from, date_to)
     result["regime"] = company.vat_regime
     result["periode"] = (
         f"{month:02d}/{year}" if month else f"T{quarter} {year}"
@@ -136,7 +135,7 @@ def get_coherence(
 ) -> dict:
     """Controle D06-B : totaux du grand livre vs ventilation par taux (lecture seule).
 
-    La declaration opposable est celle du grand livre ; tout ecart avec les
+    La lecture comptable provient du grand livre ; tout ecart avec les
     factures validees est restitue avec un message explicite (ecritures sans
     facture : saisie manuelle, encaissement, OD, a-nouveaux).
     """
@@ -163,13 +162,13 @@ def edi_check(
     ),
     base_periode: str = Query(
         default=BASE_PERIODE_DEFAUT,
-        description="paiement (regime de l'encaissement, defaut) ou facture",
+        description="paiement (hypothèse de contrôle) ou facture (contrôle comptable)",
     ),
     prorata: float = Query(
         default=1,
         gt=0,
         le=1,
-        description="Prorata de deduction de la TVA (CGI art. 106) : 1 = 100 %",
+        description="Hypothèse de contrôle : 1 = 100 %, pas un droit à déduction",
     ),
     company: Company = Depends(get_current_company),
     db: Session = Depends(get_db),
@@ -194,6 +193,7 @@ def edi_check(
         "date_from": date_from,
         "date_to": date_to,
         "regime": regime,
+        "statut_reglementaire": "HOLD", "depot_autorise": False, "message": TVA_HOLD,
         "base_periode": collecte["base_periode"],
         "prorata": str(collecte["prorata"]),
         "limite_lignes": limite_lignes(max_lignes),
@@ -208,7 +208,7 @@ def edi_check(
 
 @router.get(
     "/edi/rd",
-    summary="Fichier XML du releve des deductions TVA (a deposer sur Simpl-TVA)",
+    summary="Export XML suspendu (LR02)",
     response_class=Response,
 )
 def edi_rd(
@@ -232,62 +232,24 @@ def edi_rd(
     ),
     base_periode: str = Query(
         default=BASE_PERIODE_DEFAUT,
-        description="paiement (regime de l'encaissement, defaut) ou facture",
+        description="paiement (hypothèse de contrôle) ou facture (contrôle comptable)",
     ),
     prorata: float = Query(
         default=1,
         gt=0,
         le=1,
-        description="Prorata de deduction de la TVA (CGI art. 106) : 1 = 100 %",
+        description="Hypothèse de contrôle : 1 = 100 %, pas un droit à déduction",
     ),
     company: Company = Depends(get_current_company),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> Response:
-    date_from, date_to = _resolve_period(year, month, quarter)
-    regime = regime_code(company)
-    periode = month or quarter or 0
-    try:
-        collecte = collect_rd_lines(
-            db,
-            company,
-            date_from,
-            date_to,
-            include_zero_vat=include_zero_vat,
-            prorata=Decimal(str(prorata)),
-            base_periode=base_periode,
-        )
-        bloquantes = [a for a in collecte["anomalies"] if a["bloquant"]]
-        if blocage_anomalies and bloquantes:
-            raise EdiTvaError(
-                "Anomalies bloquantes a corriger avant export : "
-                + " | ".join(f"{a['reference']} : {a['motif']}" for a in bloquantes[:5])
-            )
-        xml = build_rd_xml(
-            identifiant_fiscal=company.fiscal_id or "",
-            annee=year,
-            periode=periode,
-            regime=regime,
-            lignes=collecte["lignes"],
-            tx_unit=tx_unit,
-            declarant_nom=company.name,
-            inclure_prorata=inclure_prorata,
-            max_lignes=max_lignes,
-        )
-        controle_taille(xml)
-    except EdiTvaError as exc:
-        raise http_error(exc) from exc
-    nom = xml_filename(year, periode, regime)
-    return Response(
-        content=xml,
-        media_type="application/xml",
-        headers={"Content-Disposition": f'attachment; filename="{nom}"'},
-    )
+    raise http_error(EdiTvaError(TVA_HOLD))
 
 
 @router.get(
     "/edi/bordereau",
-    summary="Bordereau recapitulatif du releve des deductions TVA (PDF, avant depot)",
+    summary="Contrôle préparatoire TVA (PDF non déposable)",
     response_class=Response,
 )
 def edi_bordereau(

@@ -258,7 +258,10 @@ from app.models.user import (
     user_roles,
 )
 
+from app.models.fiscal_evidence import FiscalEvidence
+
 __all__ = [
+    "FiscalEvidence",
     "Base",
     "Account",
     "CGNC_CLASSES",

@@ -1,42 +1,14 @@
-"""Declaration des traitements et salaires - DTS « 9421 » (P1.4).
+"""LR02 — contrôle préparatoire des traitements et salaires.
 
-Produit la **declaration annuelle des traitements et salaires** deposee sur les
-teleservices **SIMPL** de la DGI, dans les deux modes prevus par le guide :
-
-- **EDI** : fichier **XML** genere par le logiciel (`build_dts_xml`), depose tel quel ;
-- **EFI** : **etat de saisie** pour la saisie assistee en ligne
-  (`etat_de_saisie_efi`), onglet par onglet.
-
-References
-----------
-- **Guide DGI « Declaration des traitements et salaries » (9421)** : formulaire en
-  onglets — *personnel permanent* et *salaries beneficiant de l'exoneration*
-  (art. 57-20° du CGI) ; documents scannes a zipper avant insertion.
-- **CGI / LF 2026** : IR retenu a la source (bareme historisé de `rates_ma`),
-  deduction pour charges de famille, frais professionnels, exoneration des
-  nouveaux recrutements (36 mois).
-- **CNSS / AMO 2026** : parts salariale et patronale, plafond de 6 000 DH.
-
-⚠️ **Avertissement trace (CDC § 8, ecart n° 6 et ambiguite A7)** : le **XSD du
-fichier DTS n'est pas disponible** dans le referentiel fourni. La structure XML
-produite ici reprend l'organisation du formulaire (declarant, personnel
-permanent, salaries exoneres, totaux) mais **n'a pas pu etre validee contre le
-schema officiel** : elle est explicitement signalee comme **a confronter au XSD**
-dans `modele["avertissements"]`. Des que le schema est obtenu, le renseigner
-dans `settings.dts_xsd_path` : la validation XSD s'active alors automatiquement
-(`valider_xsd`). En attendant, le **mode EFI assiste** reste utilisable.
-
-Regle de verite
----------------
-La declaration est **deduite des bulletins valides** de l'exercice : le total
-declare est **reconcilie** avec les bulletins **et** avec la comptabilite
-(soldes des comptes 617x), conformement au critere « Σ bulletins = ecriture =
-declaration » du CDC § 3.4.
+Les montants proviennent des bulletins validés ou payés, sans recalcul. Les
+catégories et l'année effective des versements restent à qualifier. Les
+correspondances certaines de l'annexe DTS V5.1 sont disponibles dans un document
+interne à racine non DGI. EDI et enregistrement des dépôts restent suspendus.
+Le PDF et la consultation EFI sont exclusivement préparatoires.
 """
 
 from __future__ import annotations
 
-import hashlib
 from datetime import date
 from decimal import Decimal
 from xml.sax.saxutils import escape
@@ -44,14 +16,12 @@ from xml.sax.saxutils import escape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.audit import log_action
 from app.core.config import settings
 from app.core.rates_ma import money
 from app.models import Company, Employee, TaxDeclaration
+from app.models.payroll import PAYROLL_STATUS_VALIDATED, PAYROLL_STATUS_PAID
 from app.models.declaration import (
-    DECLARATION_BROUILLON,
     DECLARATION_DTS,
-    DECLARATION_SOUMISE,
     DEPOT_EDI,
     DEPOT_EFI,
     DEPOT_MODES,
@@ -59,13 +29,14 @@ from app.models.declaration import (
 from app.services.accounting import AccountingError
 from app.services.payroll import (
     _bulletins_annee,
-    cumuls_salarie,
-    etat_cotisations,
+    CLES_COTISATIONS,
 )
 from app.services.reporting import movements, year_bounds
+from app.services.fiscal_evidence_store import evidence_summary
 
 MODE_DTS = (DEPOT_EDI, DEPOT_EFI)
 RACINES_CHARGES_PERSONNEL = ("617",)
+DTS_HOLD = "LR02-DTS : sortie réglementaire suspendue — correspondances, données déclaratives et XSD non qualifiés."
 MAX_XML_BYTES = 1_000_000  # limite de format des teleservices (comme la TVA RD)
 
 # ---------------------------------------------------------------------------
@@ -93,12 +64,12 @@ ESPACE_XSI = "http://www.w3.org/2001/XMLSchema-instance"
 
 def categorie_personnel(employe: Employee) -> str:
     """Categorie de la DTS (PP / PO / STG) deduite du type de contrat."""
-    contrat = (employe.type_contrat or "cdi").lower()
+    contrat = (employe.type_contrat or "").lower()
     if contrat in CONTRATS_STAGIAIRES:
         return CATEGORIE_STAGIAIRE
     if contrat in CONTRATS_OCCASIONNELS:
         return CATEGORIE_OCCASIONNEL
-    return CATEGORIE_PERMANENT
+    return CATEGORIE_PERMANENT if contrat in CONTRATS_PERMANENTS else "INCONNUE"
 
 
 def nom_et_prenom(nom_complet: str | None) -> tuple[str, str]:
@@ -123,31 +94,35 @@ class DtsError(AccountingError):
 # ---------------------------------------------------------------------------
 # Modele de declaration (donnees de la DTS)
 # ---------------------------------------------------------------------------
-def _salarie_dts(db: Session, employe: Employee, annee: int) -> dict:
-    """Ligne « salarie » de la DTS : identite, cumuls annuels et IR retenu."""
-    cumuls = cumuls_salarie(db, employe.company_id, employe.id, annee)
-    nom, prenom = nom_et_prenom(employe.nom)
+def _salarie_dts(employe: Employee, bulletins: list) -> dict:
+    """Cumuls historiques validés. La catégorie reste une hypothèse interne."""
+    def cumul(champ):
+        return money(sum((getattr(b, champ) for b in bulletins), Decimal('0')))
+    nom, prenom = None, None
+    brut = cumul('brut_imposable')
+    net_imp = cumul('net_imposable')
+    frais = cumul('frais_professionnels')
+    cotisations_deductibles = money(cumul('cnss_salariale') + cumul('amo_salariale') + cumul('retraite'))
+    deductions = money(frais + cotisations_deductibles)
     return {
-        "matricule": employe.matricule,
-        "nom": nom,
-        "prenom": prenom,
-        "nom_complet": employe.nom,
-        "categorie": categorie_personnel(employe),
-        "cin": employe.cin,
-        "numero_cnss": employe.cnss,
-        "situation_familiale": employe.situation_familiale,
-        "personnes_a_charge": employe.personnes_a_charge,
-        "date_entree": employe.date_entree,
-        "date_sortie": employe.date_sortie,
-        "fonction": employe.fonction,
-        "adresse": employe.adresse,
-        "exonere_art_57_20": bool(employe.exoneration_art_57_20),
-        "brut_imposable": cumuls["brut"],
-        "cotisations_sociales": cumuls["cotisations"],
-        "ir_retenu": cumuls["ir"],
-        "net_a_payer": cumuls["net"],
-        "cout_employeur": cumuls["cout_employeur"],
-        "mois": sorted(cumuls["mois"]),
+        'matricule': employe.matricule, 'nom': nom, 'prenom': prenom,
+        'nom_complet': employe.nom, 'categorie': categorie_personnel(employe),
+        'categorie_qualifiee': False, 'identite_qualifiee': False, 'montant_effectivement_verse': None, 'cin': employe.cin, 'numero_cnss': employe.cnss,
+        'situation_familiale': employe.situation_familiale,
+        'personnes_a_charge': employe.personnes_a_charge,
+        'date_entree': employe.date_entree, 'date_sortie': employe.date_sortie,
+        'fonction': employe.fonction, 'adresse': employe.adresse,
+        'exonere_art_57_20': bool(employe.exoneration_art_57_20),
+        'brut_imposable': brut, 'net_imposable': net_imp,
+        'frais_professionnels': frais, 'cotisations_deductibles_bulletins': cotisations_deductibles,
+        'total_deductions_bulletins': deductions,
+        'deductions_rapprochees': money(brut-net_imp) == deductions,
+        'cotisations_sociales': cumul('cotisations_salariales'),
+        'ir_retenu': cumul('ir'), 'net_a_payer': cumul('net'),
+        'cout_employeur': cumul('cout_employeur'),
+        'mois': sorted({b.periode for b in bulletins}),
+        'mois_non_payes': sorted({b.periode for b in bulletins if b.run.statut != PAYROLL_STATUS_PAID}),
+        'mois_paiement_hors_exercice': sorted({b.periode for b in bulletins if b.run.date_paiement is None or b.run.date_paiement.year != int(b.periode[:4])}),
     }
 
 
@@ -166,7 +141,9 @@ def construire_dts(
             f"Mode de dépôt « {mode} » inconnu (valeurs admises : "
             f"{', '.join(DEPOT_MODES)})."
         )
-    bulletins = _bulletins_annee(db, company.id, annee)
+    tous_bulletins = _bulletins_annee(db, company.id, annee)
+    bulletins = [b for b in tous_bulletins if b.run.company_id == company.id
+                 and b.run.statut in (PAYROLL_STATUS_VALIDATED, PAYROLL_STATUS_PAID)]
     if not bulletins:
         raise DtsError(
             f"Aucun bulletin de paie pour l'exercice {annee} : la DTS « 9421 » ne "
@@ -175,23 +152,37 @@ def construire_dts(
     employes: dict[int, Employee] = {}
     for bulletin in bulletins:
         employe = db.get(Employee, bulletin.employee_id)
-        if employe is not None:
-            employes.setdefault(employe.id, employe)
+        if employe is None or employe.company_id != company.id:
+            raise DtsError("Bulletin sans salarié cohérent dans le dossier.")
+        employes.setdefault(employe.id, employe)
     salaries = [
-        _salarie_dts(db, employe, annee)
+        _salarie_dts(employe, [b for b in bulletins if b.employee_id == employe.id])
         for employe in sorted(employes.values(), key=lambda item: item.matricule)
     ]
     permanents = [s for s in salaries if s["categorie"] == CATEGORIE_PERMANENT]
     occasionnels = [s for s in salaries if s["categorie"] == CATEGORIE_OCCASIONNEL]
     stagiaires = [s for s in salaries if s["categorie"] == CATEGORIE_STAGIAIRE]
     exoneres = [s for s in salaries if s["exonere_art_57_20"]]
-    cotisations = etat_cotisations(db, company.id, annee)
+    pp_mappables = not any(s["exonere_art_57_20"] for s in permanents)
+    po_mappables = not any(s["exonere_art_57_20"] for s in occasionnels)
+    stg_mappables = not any(s["exonere_art_57_20"] for s in stagiaires)
+    cotisations = {cle: money(sum((getattr(b, cle) for b in bulletins), Decimal('0')))
+                   for cle in CLES_COTISATIONS}
+    cotisations['brut'] = money(sum((b.brut_imposable for b in bulletins), Decimal('0')))
+    cotisations['total_cnss'] = money(sum((cotisations[c] for c in (
+        'cnss_salariale', 'amo_salariale', 'cnss_patronale', 'amo_patronale',
+        'prestations_familiales', 'taxe_formation')), Decimal('0')))
 
     def total(lignes: list[dict], cle: str) -> Decimal:
         return money(sum((ligne[cle] for ligne in lignes), Decimal("0")))
 
     modele = {
         "type": DECLARATION_DTS,
+        "statut_reglementaire": "HOLD", "depot_autorise": False,
+        "message": DTS_HOLD,
+        "source": "bulletins validés ou payés de la période de paie (pas preuve des sommes versées dans l'année)",
+        "bulletins_exclus": len(tous_bulletins) - len(bulletins),
+        "justificatifs": evidence_summary(db, company.id, *year_bounds(annee), "dts_"),
         "annee": annee,
         "mode": mode,
         "periode": str(annee),
@@ -208,36 +199,38 @@ def construire_dts(
         "personnel_permanent": permanents,
         "personnel_occasionnel": occasionnels,
         "stagiaires": stagiaires,
+        "personnel_non_classe": [s for s in salaries if s["categorie"] == "INCONNUE"],
         # Vue interne : salaries beneficiant de l'exoneration art. 57-20°
         "salaries_exoneres": exoneres,
-        "cotisations": cotisations["totaux"],
+        "cotisations": cotisations,
         "totaux": {
             "nb_salaries": len(salaries),
             "brut_imposable": total(salaries, "brut_imposable"),
+            "net_imposable": total(salaries, "net_imposable"),
+            "frais_professionnels": total(salaries, "frais_professionnels"),
+            "total_deductions_bulletins": total(salaries, "total_deductions_bulletins"),
             "cotisations_sociales": total(salaries, "cotisations_sociales"),
             "ir_retenu": total(salaries, "ir_retenu"),
             "net_a_payer": total(salaries, "net_a_payer"),
-            "cnss_total": cotisations["totaux"]["total_cnss"],
+            "cnss_total": cotisations["total_cnss"],
             "cout_employeur": total(salaries, "cout_employeur"),
         },
-        # Totaux **normalises** du modele EDI V5.1 (balises du fichier officiel)
+        # Seules les correspondances directement documentées sont proposées.
+        # Les catégories sont provisoires ; None signifie non renseignable,
+        # jamais un montant nul supposé.
+        "nature_totaux_edi": "correspondances_hypothetiques_non_declaratives",
         "totaux_edi": {
-            "totalMtRevenuBrutImposablePP": total(permanents, "brut_imposable"),
-            "totalMtRevenuNetImposablePP": total(permanents, "net_a_payer"),
-            "totalMtTotalDeductionPP": total(permanents, "cotisations_sociales"),
-            "totalMtIrPrelevePP": total(permanents, "ir_retenu"),
-            "totalMtBrutSommesPO": total(occasionnels, "brut_imposable"),
-            "totalIrPrelevePO": total(occasionnels, "ir_retenu"),
-            "totalMtBrutTraitSalaireSTG": total(stagiaires, "brut_imposable"),
-            "totalMtBrutIndemnitesSTG": money(0),
-            "totalMtRetenuesSTG": total(stagiaires, "cotisations_sociales"),
-            "totalMtRevenuNetImpSTG": total(stagiaires, "net_a_payer"),
-            "totalSommePayeRTS": total(salaries, "net_a_payer"),
-            "totalmtAnuuelRevenuSalarial": total(salaries, "brut_imposable"),
-            "totalmtAbondement": money(0),
-            "montantPermanent": total(permanents, "ir_retenu"),
-            "montantOccasionnel": total(occasionnels, "ir_retenu"),
-            "montantStagiaire": total(stagiaires, "ir_retenu"),
+            "totalMtRevenuBrutImposablePP": total(permanents, "brut_imposable") if pp_mappables else None,
+            "totalMtRevenuNetImposablePP": total(permanents, "net_imposable") if pp_mappables else None,
+            "totalMtTotalDeductionPP": total(permanents, "total_deductions_bulletins") if pp_mappables and all(s['deductions_rapprochees'] for s in permanents) else None,
+            "totalMtIrPrelevePP": total(permanents, "ir_retenu") if pp_mappables else None,
+            "totalMtBrutSommesPO": None, "totalIrPrelevePO": total(occasionnels, "ir_retenu") if po_mappables else None,
+            "totalMtBrutTraitSalaireSTG": None, "totalMtBrutIndemnitesSTG": None,
+            "totalMtRetenuesSTG": None,
+            "totalMtRevenuNetImpSTG": total(stagiaires, "net_imposable") if stg_mappables else None,
+            "totalSommePayeRTS": None, "totalmtAnuuelRevenuSalarial": None,
+            "totalmtAbondement": None, "montantPermanent": None,
+            "montantOccasionnel": None, "montantStagiaire": None,
         },
     }
     modele["controles"] = _controles_dts(db, company, annee, modele)
@@ -263,6 +256,14 @@ def _controles_dts(
     def ajouter(code: str, niveau: str, message: str) -> None:
         controles.append({"code": code, "niveau": niveau, "message": message})
 
+    ajouter('dts.lr02_hold', 'bloquant', DTS_HOLD)
+    if modele['bulletins_exclus']:
+        ajouter('dts.bulletins_exclus', 'avertissement', f"{modele['bulletins_exclus']} bulletin(s) non validé(s) exclus.")
+    for salarie in modele['personnel_permanent'] + modele['personnel_occasionnel'] + modele['stagiaires']:
+        if not salarie['deductions_rapprochees']:
+            ajouter('dts.deductions_non_rapprochees', 'bloquant', f"{salarie['matricule']} : détail des déductions à justifier.")
+        if salarie['mois_non_payes'] or salarie['mois_paiement_hors_exercice']:
+            ajouter('dts.versement_a_qualifier', 'avertissement', f"{salarie['matricule']} : date de versement à rapprocher de l'année de déclaration.")
     if not (company.fiscal_id or "").strip():
         ajouter(
             "dts.if_manquant",
@@ -282,19 +283,19 @@ def _controles_dts(
             "avertissement",
             "N° CNSS de l'employeur non renseigné (fiche Société).",
         )
-    for salarie in modele["personnel_permanent"] + modele["salaries_exoneres"]:
+    for salarie in modele["personnel_permanent"] + modele["personnel_occasionnel"] + modele["stagiaires"] + modele["personnel_non_classe"]:
         if not (salarie["numero_cnss"] or "").strip():
             ajouter(
                 "dts.cnss_salarie_manquant",
                 "bloquant",
-                f"{salarie['matricule']} {salarie['nom']} : n° CNSS manquant — "
+                f"{salarie['matricule']} {salarie['nom_complet']} : n° CNSS manquant — "
                 "la déclaration est refusée (contrôle bloquant n° 6 du CDC § 3.4).",
             )
         if not (salarie["cin"] or "").strip():
             ajouter(
                 "dts.cin_manquante",
                 "avertissement",
-                f"{salarie['matricule']} {salarie['nom']} : CIN non renseignée.",
+                f"{salarie['matricule']} {salarie['nom_complet']} : CIN non renseignée.",
             )
     comptable = _comptabilite_personnel(db, company.id, annee)
     cout = money(modele["totaux"]["cout_employeur"])
@@ -314,24 +315,14 @@ def _controles_dts(
             f"Réconciliation : Σ bulletins (coût employeur {cout} DH) = comptes "
             "617x de l'exercice.",
         )
-    if modele["mode"] == DEPOT_EDI:
-        ajouter(
-            "dts.schema_absent",
-            "avertissement",
-            "Schéma XSD de la DTS (`traitementSalaire.xsd`) non fourni par la DGI "
-            "(écart n° 6) : le fichier XML suit le modèle officiel V5.1 (exemple du "
-            "référentiel) mais **ne peut pas être validé** par l'application. "
-            "Renseignez `DTS_XSD_PATH` dès réception du schéma ; à défaut, utilisez "
-            "le mode EFI assisté.",
-        )
-    for salarie in modele["personnel_permanent"] + modele["personnel_occasionnel"] + modele["stagiaires"]:
+    if modele['mode'] == DEPOT_EDI:
+        ajouter('dts.schema_absent', 'avertissement', 'XSD et correspondances réglementaires non qualifiés. Aucun fichier EDI déposable ne peut être produit.')
+    for salarie in modele["personnel_permanent"] + modele["personnel_occasionnel"] + modele["stagiaires"] + modele["personnel_non_classe"]:
         if not salarie["prenom"]:
             ajouter(
                 "dts.prenom_incomplet",
                 "avertissement",
-                f"{salarie['matricule']} : le nom saisi ne permet pas d'extraire un "
-                "prénom (le formulaire 9421 demande nom et prénom séparés) — "
-                "saisissez « NOM Prénom » dans la fiche salarié.",
+                f"{salarie['matricule']} : identité déclarative non qualifiée ; nom et prénom séparés à justifier.",
             )
     ajouter(
         "dts.recap",
@@ -371,40 +362,40 @@ def _balise(nom: str, valeur: object, *, niveau: int = 1, montant: bool = False)
     return f"{'  ' * niveau}<{nom}>{escape(texte)}</{nom}>"
 
 
-def _salarie_xml(salarie: dict, *, niveau: int = 3) -> list[str]:
-    """Balises d'un salarie dans sa liste (modele officiel : nom et prenom separes).
+def build_dts_control_xml(modele: dict) -> str:
+    """Fragment de contrôle NON DÉPOSABLE, racine volontairement non DGI.
 
-    Les montants individuels reprennent le vocabulaire des totaux officiels ; leur
-    nom exact devra etre confirme sur l'annexe « correspondance balise /
-    declaration » du referentiel DGI (voir CDC § 9.14, ambiguite A19).
+    Les champs non disponibles ne sont pas remplacés par zéro. Le personnel
+    exonéré et les catégories incertaines restent à qualifier. Ce document
+    n'est pas exposé par les routes de téléchargement.
     """
-    return [
-        _balise("nom", salarie["nom"], niveau=niveau),
-        _balise("prenom", salarie["prenom"], niveau=niveau),
-        _balise("adressePersonnelle", salarie.get("adresse"), niveau=niveau),
-        _balise("numCNI", salarie.get("cin"), niveau=niveau),
-        _balise("numCE", salarie.get("numero_cnss"), niveau=niveau),
-        _balise("matricule", salarie.get("matricule"), niveau=niveau),
-        _balise(
-            "montantRevenuBrutImposable",
-            salarie["brut_imposable"],
-            niveau=niveau,
-            montant=True,
-        ),
-        _balise(
-            "montantRetenues",
-            salarie["cotisations_sociales"],
-            niveau=niveau,
-            montant=True,
-        ),
-        _balise("montantIrPreleve", salarie["ir_retenu"], niveau=niveau, montant=True),
-        _balise(
-            "montantRevenuNetImposable",
-            salarie["net_a_payer"],
-            niveau=niveau,
-            montant=True,
-        ),
-    ]
+    lignes = ['<?xml version="1.0" encoding="UTF-8"?>', '<ControleDTSNonDeposable statut="HOLD">']
+    for cle, valeur in modele['totaux_edi'].items():
+        if valeur is not None:
+            lignes.append(_balise(cle, valeur, montant=True))
+    for categorie, cle in (('PP', 'personnel_permanent'), ('PO', 'personnel_occasionnel'), ('STG', 'stagiaires'), ('INCONNUE', 'personnel_non_classe')):
+        for salarie in modele[cle]:
+            lignes.append(f'  <ControleSalarie categorieProvisoire="{categorie}">')
+            if salarie['exonere_art_57_20']:
+                lignes.append('    <motif>Exonération à qualifier</motif>')
+            else:
+                for tag, key in [('nomCompletNonQualifie','nom_complet'),('numCNI','cin')]:
+                    lignes.append(_balise(tag, salarie[key], niveau=2))
+                if categorie in ('PP','STG'):
+                    lignes.append(_balise('numCNSS', salarie['numero_cnss'], niveau=2))
+                    lignes.append(_balise('mtRevenuNetImposable', salarie['net_imposable'], niveau=2, montant=True))
+                if categorie == 'PP':
+                    lignes.append(_balise('numMatricule', salarie['matricule'], niveau=2))
+                    for tag, key in [('mtRevenuBrutImposable','brut_imposable'),('mtFraisProfess','frais_professionnels'),('mtTotalDeduction','total_deductions_bulletins')]:
+                        if tag != 'mtTotalDeduction' or salarie['deductions_rapprochees']:
+                            lignes.append(_balise(tag, salarie[key], niveau=2, montant=True))
+                if categorie in ('PP','PO'):
+                    lignes.append(_balise('irPreleve', salarie['ir_retenu'], niveau=2, montant=True))
+            lignes.append('  </ControleSalarie>')
+    lignes.append('</ControleDTSNonDeposable>')
+    xml = '\n'.join(l for l in lignes if l) + '\n'
+    controle_taille(xml)
+    return xml
 
 
 def controle_taille(xml: str) -> int:
@@ -440,10 +431,11 @@ def valider_xsd(xml: str) -> dict:
     try:  # pragma: no cover - depend de la fourniture du schema par la DGI
         from lxml import etree
 
-        schema = etree.XMLSchema(etree.parse(str(chemin)))
-        document = etree.fromstring(xml.encode("utf-8"))
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+        schema = etree.XMLSchema(etree.parse(str(chemin), parser))
+        document = etree.fromstring(xml.encode("utf-8"), parser)
         if schema.validate(document):
-            return {"valide": True, "message": f"Fichier conforme à {chemin}."}
+            return {"valide": None, "syntaxe_schema_configure": True, "message": "Validation syntaxique contre le schéma configuré uniquement ; origine et conformité fiscale non qualifiées."}
         details = " ; ".join(
             f"ligne {erreur.line} : {erreur.message}"
             for erreur in list(schema.error_log)[:5]
@@ -454,115 +446,31 @@ def valider_xsd(xml: str) -> dict:
 
 
 def build_dts_xml(modele: dict, *, forcer: bool = False) -> str:
-    """Genere le fichier **XML EDI** de la DTS « 9421 » (modele officiel V5.1).
-
-    Structure reprise de l'**exemple officiel** du referentiel DGI
-    (`EDI_DTS_Exemples_V5.1.xml`) : racine **`TraitementEtSalaire`**, schema
-    `traitementSalaire.xsd` (**sans namespace**), informations du declarant en
-    **balises plates**, totaux **normalises** (`totalMt…PP`, `…PO`, `…STG`) et
-    **trois listes de personnel** (`listPersonnelPermanent`,
-    `listPersonnelOccasionnel`, `listStagiaires`).
-
-    Le XSD officiel (`traitementSalaire.xsd`) n'etant pas fourni par la DGI, la
-    generation reste refusee tant qu'un **controle bloquant** subsiste (n° CNSS
-    manquant, IF absent) ; `valider_xsd()` realise le controle de conformite des
-    que le schema est renseigne (`DTS_XSD_PATH`).
-    """
-    bloquants = controles_bloquants(modele.get("controles", []))
-    if bloquants and not forcer:
-        raise DtsError(
-            "Génération du fichier DTS refusée — contrôles bloquants : "
-            + " | ".join(controle["message"] for controle in bloquants)
-        )
-    declarant = modele["declarant"]
-    totaux_edi = modele["totaux_edi"]
-    lignes: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>']
-    lignes.append(
-        f'<{RACINE_XML} xmlns:xsi="{ESPACE_XSI}" '
-        f'xsi:noNamespaceSchemaLocation="{SCHEMA_XML}">'
-    )
-    # Identite du declarant : balises PLATES (aucun element <declarant>)
-    lignes.extend(
-        [
-            _balise("identifiantFiscal", declarant["identifiant_fiscal"], niveau=1),
-            _balise("nom", None, niveau=1),
-            _balise("prenom", None, niveau=1),
-            _balise("raisonSociale", declarant["nom"], niveau=1),
-            _balise("exerciceFiscalDu", f"{modele['annee']}-01-01", niveau=1),
-            _balise("exerciceFiscalAu", f"{modele['annee']}-12-31", niveau=1),
-            _balise("annee", modele["annee"], niveau=1),
-            _balise("adresse", declarant.get("adresse"), niveau=1),
-            _balise("numeroCNSS", declarant.get("numero_cnss"), niveau=1),
-            _balise("numeroRC", declarant.get("rc"), niveau=1),
-            _balise("effectifTotal", totaux_edi.get("effectifTotal"), niveau=1),
-            _balise(
-                "nbrPersoPermanent", len(modele["personnel_permanent"]), niveau=1
-            ),
-            _balise(
-                "nbrPersoOccasionnel", len(modele["personnel_occasionnel"]), niveau=1
-            ),
-            _balise("nbrStagiaires", len(modele["stagiaires"]), niveau=1),
-        ]
-    )
-    # Totaux normalises du modele officiel
-    lignes.extend(
-        _balise(cle, totaux_edi[cle], niveau=1, montant=True)
-        for cle in (
-            "totalMtRevenuBrutImposablePP",
-            "totalMtRevenuNetImposablePP",
-            "totalMtTotalDeductionPP",
-            "totalMtIrPrelevePP",
-            "totalMtBrutSommesPO",
-            "totalIrPrelevePO",
-            "totalMtBrutTraitSalaireSTG",
-            "totalMtBrutIndemnitesSTG",
-            "totalMtRetenuesSTG",
-            "totalMtRevenuNetImpSTG",
-            "totalSommePayeRTS",
-            "totalmtAnuuelRevenuSalarial",
-            "totalmtAbondement",
-            "montantPermanent",
-            "montantOccasionnel",
-            "montantStagiaire",
-        )
-    )
-    # Trois listes de personnel (onglets du formulaire 9421)
-    for nom_liste, nom_element, cle in (
-        ("listPersonnelPermanent", "PersonnelPermanent", "personnel_permanent"),
-        ("listPersonnelOccasionnel", "PersonnelOccasionnel", "personnel_occasionnel"),
-        ("listStagiaires", "Stagiaire", "stagiaires"),
-    ):
-        lignes.append(f"  <{nom_liste}>")
-        for salarie in modele[cle]:
-            lignes.append(f"    <{nom_element}>")
-            lignes.extend(_salarie_xml(salarie, niveau=3))
-            lignes.append(f"    </{nom_element}>")
-        lignes.append(f"  </{nom_liste}>")
-    lignes.append(f"</{RACINE_XML}>")
-    xml = "\n".join(ligne for ligne in lignes if ligne) + "\n"
-    controle_taille(xml)
-    return xml
+    """Sortie réglementaire suspendue, y compris avec l'ancien argument forcer."""
+    raise DtsError(DTS_HOLD)
 
 
 def etat_de_saisie_efi(modele: dict) -> list[dict]:
-    """**Etat de saisie EFI** : une ligne par salarie, prete a recopier en ligne.
-
-    Reprend les **trois onglets** du formulaire 9421 (personnel permanent,
-    personnel occasionnel, stagiaires) : le comptable saisit les champs du
-    formulaire a partir de cet etat quand le fichier EDI n'est pas utilise.
-    """
+    """Consultation des données préparatoires EFI, jamais un état prêt au dépôt."""
     lignes: list[dict] = []
     for onglet, salaries in (
         ("personnel permanent", modele["personnel_permanent"]),
         ("personnel occasionnel", modele["personnel_occasionnel"]),
         ("stagiaires", modele["stagiaires"]),
+        ("non classé", modele["personnel_non_classe"]),
     ):
         for salarie in salaries:
             lignes.append(
                 {
+                    "statut_reglementaire": "HOLD", "depot_autorise": False,
+                    "message": DTS_HOLD,
                     "onglet": onglet,
                     "categorie": salarie["categorie"],
+                    "categorie_qualifiee": False,
+                    "identite_qualifiee": False,
+                    "montant_effectivement_verse": None,
                     "matricule": salarie["matricule"],
+                    "nom_complet": salarie["nom_complet"],
                     "nom": salarie["nom"],
                     "prenom": salarie["prenom"],
                     "cin": salarie["cin"],
@@ -575,6 +483,9 @@ def etat_de_saisie_efi(modele: dict) -> list[dict]:
                     "brut_imposable": salarie["brut_imposable"],
                     "cotisations_sociales": salarie["cotisations_sociales"],
                     "ir_retenu": salarie["ir_retenu"],
+                    "net_imposable": salarie["net_imposable"],
+                    "frais_professionnels": salarie["frais_professionnels"],
+                    "total_deductions_bulletins": salarie["total_deductions_bulletins"],
                     "net_a_payer": salarie["net_a_payer"],
                 }
             )
@@ -605,57 +516,8 @@ def enregistrer_declaration(
     xml: str | None = None,
     user_id: int | None = None,
 ) -> TaxDeclaration:
-    """Enregistre la DTS dans le **registre des declarations** (statut brouillon).
-
-    Le fichier produit est conserve avec son nom, sa taille et son **empreinte
-    SHA-256** : l'empreinte permet de prouver plus tard que le fichier depose est
-    bien celui genere par l'application.
-    """
-    periode = modele["periode"]
-    existante = declaration_par_periode(db, company.id, modele["type"], periode)
-    if existante is not None and existante.statut != DECLARATION_BROUILLON:
-        raise DtsError(
-            f"La déclaration {modele['type']} {periode} est déjà "
-            f"« {existante.statut_libelle} » : elle ne peut plus être régénérée "
-            "(une déclaration déposée est figée)."
-        )
-    declaration = existante or TaxDeclaration(
-        company_id=company.id, type=modele["type"], periode=periode
-    )
-    declaration.regime = modele["mode"]
-    declaration.mode_depot = modele["mode"]
-    declaration.statut = DECLARATION_BROUILLON
-    declaration.montant = modele["totaux"]["ir_retenu"]
-    declaration.nb_lignes = modele["totaux"]["nb_salaries"]
-    declaration.deposant = modele["declarant"]["nom"]
-    declaration.notes = (
-        "DTS « 9421 » générée depuis les bulletins de paie "
-        f"({modele['totaux']['nb_salaries']} salarié(s))."
-    )
-    if xml is not None:
-        contenu = xml.encode("utf-8")
-        declaration.fichier_nom = xml_filename(company, modele["annee"])
-        declaration.fichier_hash = hashlib.sha256(contenu).hexdigest()
-        declaration.fichier_taille = len(contenu)
-    db.add(declaration)
-    db.flush()
-    log_action(
-        db,
-        action="DTS_RECORDED",
-        entity="TaxDeclaration",
-        entity_id=declaration.id,
-        user_id=user_id,
-        company_id=company.id,
-        payload={
-            "periode": periode,
-            "mode": modele["mode"],
-            "montant_ir": str(declaration.montant),
-            "nb_salaries": declaration.nb_lignes,
-            "fichier": declaration.fichier_nom,
-            "hash": declaration.fichier_hash,
-        },
-    )
-    return declaration
+    """Écriture déclarative suspendue, y compris pour un brouillon."""
+    raise DtsError(DTS_HOLD)
 
 
 def soumettre_declaration(
@@ -667,43 +529,8 @@ def soumettre_declaration(
     motif_rejet: str | None = None,
     user_id: int | None = None,
 ) -> TaxDeclaration:
-    """Enregistre le depot (ou l'accuse de reception) dans le registre.
-
-    `accuse_le` renseigne : declaration **acceptee** ; `motif_rejet` renseigne :
-    declaration **rejetee** (motif conserve pour la correction) ; sinon elle est
-    **soumise** (accuse en attente).
-    """
-    jour = jour or date.today()
-    if declaration.statut in ("acceptee", "rejetee"):
-        raise DtsError(
-            f"La déclaration {declaration.type} {declaration.periode} est déjà "
-            f"« {declaration.statut_libelle} » : aucun nouveau dépôt possible."
-        )
-    if accuse_le is not None:
-        declaration.statut = "acceptee"
-        declaration.accuse_le = accuse_le
-    elif motif_rejet:
-        declaration.statut = "rejetee"
-        declaration.motif_rejet = motif_rejet
-    else:
-        declaration.statut = DECLARATION_SOUMISE
-    declaration.soumise_le = jour
-    db.flush()
-    log_action(
-        db,
-        action="DTS_SUBMITTED",
-        entity="TaxDeclaration",
-        entity_id=declaration.id,
-        user_id=user_id,
-        company_id=declaration.company_id,
-        payload={
-            "periode": declaration.periode,
-            "statut": declaration.statut,
-            "accuse_le": accuse_le.isoformat() if accuse_le else None,
-            "motif_rejet": motif_rejet,
-        },
-    )
-    return declaration
+    """Mutation du statut de dépôt suspendue jusqu'à qualification."""
+    raise DtsError(DTS_HOLD)
 
 
 def list_declarations(
@@ -739,13 +566,14 @@ def pdf_bordereau_dts(modele: dict) -> bytes:
         ("permanent (PP)", modele["personnel_permanent"]),
         ("occasionnel (PO)", modele["personnel_occasionnel"]),
         ("stagiaires (STG)", modele["stagiaires"]),
+        ("non classé", modele["personnel_non_classe"]),
     ):
         for salarie in salaries:
             lignes.append(
                 [
                     onglet,
                     salarie["matricule"],
-                    f"{salarie['nom']} {salarie['prenom']}".strip()[:28],
+                    salarie["nom_complet"][:28],
                     str(salarie["numero_cnss"] or "-"),
                     f"{salarie['brut_imposable']:.2f}",
                     f"{salarie['ir_retenu']:.2f}",
@@ -766,20 +594,22 @@ def pdf_bordereau_dts(modele: dict) -> bytes:
                 ["N° CNSS employeur", str(declarant["numero_cnss"] or "-")],
                 ["Registre de commerce", str(declarant["rc"] or "-")],
                 ["Adresse", f"{declarant['adresse'] or '-'} {declarant['ville'] or ''}"],
-                ["Exercice declare", str(modele["annee"])],
-                ["Mode de depot", modele["mode"]],
+                ["Exercice des bulletins", str(modele["annee"])],
+                ["Statut réglementaire", "HOLD - non déposable"],
+                ["Net imposable des bulletins", f"{totaux['net_imposable']:.2f} DH"],
+                ["Frais professionnels", f"{totaux['frais_professionnels']:.2f} DH"],
             ],
         ),
         Tableau(
-            titre="Salaries declares",
+            titre="Salariés — contrôle préparatoire",
             colonnes=(
-                Colonne("Onglet", largeur=22),
+                Colonne("Cat. provisoire", largeur=22),
                 Colonne("Matricule", largeur=22),
                 Colonne("Nom", largeur=48),
                 Colonne("N° CNSS", largeur=28),
                 Colonne("Brut", largeur=24, alignement="right"),
                 Colonne("IR", largeur=22, alignement="right"),
-                Colonne("Net", largeur=24, alignement="right"),
+                Colonne("Net à payer", largeur=24, alignement="right"),
             ),
             lignes=lignes or [["-", "-", "aucun salarie", "-", "0,00", "0,00", "0,00"]],
             total=[
@@ -811,8 +641,8 @@ def pdf_bordereau_dts(modele: dict) -> bytes:
                     "Taxe de formation professionnelle",
                     f"{modele['cotisations']['taxe_formation']:.2f} DH",
                 ],
-                ["Total CNSS / AMO a verser", f"{totaux['cnss_total']:.2f} DH"],
-                ["IR retenu a la source (a verser)", f"{totaux['ir_retenu']:.2f} DH"],
+                ["Total CNSS / AMO des bulletins", f"{totaux['cnss_total']:.2f} DH"],
+                ["IR des bulletins (versement non prouve)", f"{totaux['ir_retenu']:.2f} DH"],
                 ["Cout employeur total", f"{totaux['cout_employeur']:.2f} DH"],
             ],
         ),
@@ -826,23 +656,20 @@ def pdf_bordereau_dts(modele: dict) -> bytes:
         None,
     )
     document = Document(
-        titre=f"DECLARATION DES TRAITEMENTS ET SALAIRES (9421) - {modele['annee']}",
+        titre=f"CONTROLE INTERNE DES TRAITEMENTS ET SALAIRES - {modele['annee']}",
         sous_titre=(
-            "Fiche recapitulative du fichier transmis aux teleservices SIMPL (DGI) "
-            "- modele EDI V5.1"
+            "Controle interne des bulletins - NON DEPOSABLE (LR02)"
         ),
         entete=[
             f"{declarant['nom']} - IF {declarant['identifiant_fiscal'] or '-'} "
             f"- ICE {declarant['ice'] or '-'}",
-            f"Exercice {modele['annee']} - mode {modele['mode']} "
-            f"- fichier {xml_filename_preview(declarant, modele['annee'])}",
+            f"Exercice {modele['annee']} - état préparatoire uniquement",
         ],
         tableaux=tableaux,
         pied=(
-            "Document genere par Compta MA - declaration deduite des bulletins de "
-            "paie valides."
+            "Contrôle interne des bulletins validés ou payés — non déposable."
         ),
-        filigrane="PROVISOIRE" if avertissement else None,
+        filigrane="PROVISOIRE",
     )
     return rendre_pdf(document)
 

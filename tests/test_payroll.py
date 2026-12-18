@@ -356,38 +356,33 @@ def test_dts_modele_et_reconciliation_comptable(db, ctx):
     )
     assert reconciliation["niveau"] == "information"
     assert "617x" in reconciliation["message"]
-    assert not edi_dts.controles_bloquants(modele["controles"])
+    bloquants = edi_dts.controles_bloquants(modele["controles"])
+    assert {c["code"] for c in bloquants} == {"dts.lr02_hold"}
+    assert modele["depot_autorise"] is False
 
 
 def test_dts_xml_structure_et_validation_xsd_absente(db, ctx):
-    """Le XML suit le modele officiel V5.1 ; le XSD manquant est signale."""
+    """XML interne non DGI, net imposable distinct et XSD absent."""
     modele = _dts(db, ctx)
-    xml = edi_dts.build_dts_xml(modele)
-    assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?>')
-    for balise in (
-        "<TraitementEtSalaire ",
-        'xsi:noNamespaceSchemaLocation="traitementSalaire.xsd"',
-        "<identifiantFiscal>1234567</identifiantFiscal>",
-        "<raisonSociale>Atlas Test SARL</raisonSociale>",
-        "<exerciceFiscalDu>2026-01-01</exerciceFiscalDu>",
-        "<exerciceFiscalAu>2026-12-31</exerciceFiscalAu>",
-        "<nbrPersoPermanent>1</nbrPersoPermanent>",
-        "<nbrPersoOccasionnel>0</nbrPersoOccasionnel>",
-        "<nbrStagiaires>0</nbrStagiaires>",
-        "<listPersonnelPermanent>",
-        "<PersonnelPermanent>",
-        "<numCE>987654321</numCE>",
-        "<totalMtIrPrelevePP>1121.34</totalMtIrPrelevePP>",
-        "<totalMtRevenuBrutImposablePP>21000.00</totalMtRevenuBrutImposablePP>",
-        "<listPersonnelOccasionnel>",
-        "<listStagiaires>",
-    ):
-        assert balise in xml
-    assert "<declarant>" not in xml  # modele officiel : balises plates
+    from xml.etree import ElementTree as ET
+    for forcer in (False, True):
+        with pytest.raises(edi_dts.DtsError, match="LR02-DTS"):
+            edi_dts.build_dts_xml(modele, forcer=forcer)
+    xml = edi_dts.build_dts_control_xml(modele)
+    racine = ET.fromstring(xml)
+    assert racine.tag == "ControleDTSNonDeposable"
+    assert racine.attrib["statut"] == "HOLD"
+    assert "TraitementEtSalaire" not in xml and "schemaLocation" not in xml
+    assert racine.findtext("totalMtIrPrelevePP") == "1121.34"
+    assert racine.findtext("totalMtRevenuBrutImposablePP") == "21000.00"
+    assert Decimal(racine.findtext("totalMtRevenuNetImposablePP")) == modele["totaux"]["net_imposable"]
+    assert modele["totaux"]["net_imposable"] == Decimal("14737.80")
+    assert modele["totaux"]["net_a_payer"] == Decimal("18866.46")
+    assert racine.findtext(".//numCNSS") == "987654321"
     assert edi_dts.controle_taille(xml) == len(xml.encode("utf-8"))
     assert edi_dts.xml_filename(ctx["company"], 2026) == "DTS_1234567_2026.xml"
     validation = edi_dts.valider_xsd(xml)
-    assert validation["valide"] is None  # aucun XSD : jamais declare conforme
+    assert validation["valide"] is None
     assert "écart n° 6" in validation["message"]
     assert "dts.schema_absent" in {c["code"] for c in modele["controles"]}
 
@@ -402,14 +397,15 @@ def test_dts_refusee_si_cnss_salarie_manquant(db, ctx):
     }
     with pytest.raises(edi_dts.DtsError) as erreur:
         edi_dts.build_dts_xml(modele)
-    assert "contrôles bloquants" in str(erreur.value)
+    assert "LR02-DTS" in str(erreur.value)
+    assert "dts.cnss_salarie_manquant" in {c["code"] for c in edi_dts.controles_bloquants(modele["controles"])}
     assert employe.cnss is None
     # Le mode EFI reste preparable (saisie assistee) : l'etat liste le salarie.
     assert edi_dts.etat_de_saisie_efi(modele)[0]["numero_cnss"] is None
 
 
 def test_dts_etat_efi_et_registre_des_declarations(db, ctx):
-    """Enregistrement, depot, accuse : le cycle de la declaration est trace."""
+    """EFI préparatoire, refus des mutations et lecture de l’historique."""
     from app.models import TaxDeclaration
 
     modele = _dts(db, ctx)
@@ -418,42 +414,51 @@ def test_dts_etat_efi_et_registre_des_declarations(db, ctx):
     assert lignes[0]["onglet"] == "personnel permanent"
     assert lignes[0]["ir_retenu"] == Decimal("1121.34")
 
-    xml = edi_dts.build_dts_xml(modele)
-    declaration = edi_dts.enregistrer_declaration(
-        db, ctx["company"], modele, xml=xml, user_id=ctx["user"].id
-    )
+    assert lignes[0]["depot_autorise"] is False
+    assert lignes[0]["statut_reglementaire"] == "HOLD"
+    with pytest.raises(edi_dts.DtsError, match="LR02-DTS"):
+        edi_dts.enregistrer_declaration(db, ctx["company"], modele,
+                                       xml=edi_dts.build_dts_control_xml(modele),
+                                       user_id=ctx["user"].id)
+    assert db.query(TaxDeclaration).count() == 0
+    historique = TaxDeclaration(company_id=ctx["company"].id, type="DTS",
+        periode="2026", statut="acceptee", montant=Decimal("1121.34"),
+        accuse_le=date(2026, 4, 20))
+    db.add(historique)
     db.commit()
-    assert declaration.statut == "brouillon"
-    assert declaration.fichier_nom == "DTS_1234567_2026.xml"
-    assert len(declaration.fichier_hash) == 64
-    assert declaration.fichier_taille == len(xml.encode("utf-8"))
-    assert declaration.type == "DTS" and declaration.periode == "2026"
-    assert declaration.montant == Decimal("1121.34")
-
-    edi_dts.soumettre_declaration(
-        db, declaration, accuse_le=date(2026, 4, 20), user_id=ctx["user"].id
-    )
+    with pytest.raises(edi_dts.DtsError, match="LR02-DTS"):
+        edi_dts.soumettre_declaration(db, historique, accuse_le=date(2026, 4, 21),
+                                    user_id=ctx["user"].id)
+    with pytest.raises(edi_dts.DtsError, match="LR02-DTS"):
+        edi_dts.enregistrer_declaration(db, ctx["company"], modele)
     db.commit()
-    assert declaration.statut == "acceptee"
-    assert declaration.accuse_le == date(2026, 4, 20)
-    with pytest.raises(edi_dts.DtsError):
-        edi_dts.enregistrer_declaration(db, ctx["company"], modele, xml=xml)
+    db.refresh(historique)
+    assert historique.statut == "acceptee"
+    assert historique.accuse_le == date(2026, 4, 20)
+    assert historique.montant == Decimal("1121.34")
     registre = edi_dts.list_declarations(db, ctx["company"].id, type_declaration="DTS")
-    assert len(registre) == 1
+    assert [d.id for d in registre] == [historique.id]
     assert db.query(TaxDeclaration).count() == 1
 
 
 def test_dts_rejet_motive_et_exercice_sans_paie(db, ctx):
     """Un rejet est motive ; une DTS sans bulletin valide est refusee."""
     modele = _dts(db, ctx)
-    declaration = edi_dts.enregistrer_declaration(db, ctx["company"], modele)
-    db.commit()
-    edi_dts.soumettre_declaration(
-        db, declaration, motif_rejet="CNSS d'un salarie inconnu de la caisse"
+    from app.models import TaxDeclaration
+    historique = TaxDeclaration(
+        company_id=ctx["company"].id, type="DTS", periode="2026",
+        regime=None, statut="brouillon", montant=Decimal("1121.34"),
     )
+    db.add(historique)
     db.commit()
-    assert declaration.statut == "rejetee"
-    assert "inconnu" in (declaration.motif_rejet or "")
+    with pytest.raises(edi_dts.DtsError, match="LR02-DTS"):
+        edi_dts.soumettre_declaration(
+            db, historique, motif_rejet="CNSS d'un salarie inconnu de la caisse"
+        )
+    db.commit()
+    db.refresh(historique)
+    assert historique.statut == "brouillon"
+    assert historique.motif_rejet is None
     with pytest.raises(edi_dts.DtsError) as erreur:
         edi_dts.construire_dts(
             db, ctx["company"], 2025

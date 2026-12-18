@@ -25,6 +25,7 @@ from app.schemas import (
 )
 from app.services.edi_dts import (
     DtsError,
+    DTS_HOLD,
     build_dts_xml,
     construire_dts,
     enregistrer_declaration,
@@ -335,6 +336,20 @@ def bulletin_pdf_route(
 # DTS « 9421 »
 # ---------------------------------------------------------------------------
 @router.get(
+    "/dts/declarations",
+    response_model=list[TaxDeclarationRead],
+    summary="Registre des declarations (tracabilite des depots)",
+)
+def dts_declarations_route(
+    type_declaration: str = Query(default=DECLARATION_DTS),
+    company: Company = Depends(get_current_company),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list:
+    return list_declarations(db, company.id, type_declaration=type_declaration)
+
+
+@router.get(
     "/dts/{annee}",
     summary="Modele de la DTS « 9421 » (declarant, salaries, cotisations, controles)",
 )
@@ -353,7 +368,7 @@ def dts_modele_route(
 
 @router.get(
     "/dts/{annee}/xml",
-    summary="Fichier XML EDI de la DTS « 9421 » (mode EDI)",
+    summary="Export DTS XML suspendu (LR02)",
 )
 def dts_xml_route(
     annee: int,
@@ -361,25 +376,12 @@ def dts_xml_route(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> Response:
-    try:
-        modele = construire_dts(db, company, annee, mode=DEPOT_EDI)
-        xml = build_dts_xml(modele)
-    except DtsError as exc:
-        raise http_error(exc) from exc
-    return Response(
-        content=xml.encode("utf-8"),
-        media_type="application/xml",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{xml_filename(company, annee)}"'
-            )
-        },
-    )
+    raise http_error(DtsError(DTS_HOLD))
 
 
 @router.get(
     "/dts/{annee}/efi",
-    summary="Etat de saisie EFI (saisie assistee sur SIMPL, ligne par salarie)",
+    summary="Consultation préparatoire EFI — non déposable",
 )
 def dts_efi_route(
     annee: int,
@@ -396,7 +398,7 @@ def dts_efi_route(
 
 @router.get(
     "/dts/{annee}/fiche-pdf",
-    summary="Fiche recapitulative de la DTS (PDF)",
+    summary="Contrôle préparatoire des bulletins (PDF non déposable)",
 )
 def dts_pdf_route(
     annee: int,
@@ -408,14 +410,14 @@ def dts_pdf_route(
         modele = construire_dts(db, company, annee)
     except DtsError as exc:
         raise http_error(exc) from exc
-    return _reponse_pdf(pdf_bordereau_dts(modele), f"DTS_{annee}_recapitulatif.pdf")
+    return _reponse_pdf(pdf_bordereau_dts(modele), f"CONTROLE_NON_DEPOSABLE_DTS_{annee}.pdf")
 
 
 @router.post(
     "/dts/{annee}/declaration",
     response_model=TaxDeclarationRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Produire et enregistrer la DTS (XML + registre des declarations)",
+    summary="Enregistrement DTS suspendu (LR02)",
 )
 def dts_enregistrer_route(
     annee: int,
@@ -423,24 +425,13 @@ def dts_enregistrer_route(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*MUTATIONS_VALIDATION)),
 ) -> object:
-    try:
-        modele = construire_dts(db, company, annee, mode=DEPOT_EDI)
-        xml = build_dts_xml(modele)
-        declaration = enregistrer_declaration(
-            db, company, modele, xml=xml, user_id=user.id
-        )
-        db.commit()
-    except (DtsError, ValueError) as exc:
-        db.rollback()
-        raise http_error(exc) from exc
-    db.refresh(declaration)
-    return declaration
+    raise http_error(DtsError(DTS_HOLD))
 
 
 @router.post(
     "/dts/declarations/{declaration_id}/depot",
     response_model=TaxDeclarationRead,
-    summary="Enregistrer le depot de la DTS (accuse de reception ou rejet)",
+    summary="Enregistrement du dépôt DTS suspendu (LR02)",
 )
 def dts_depot_route(
     declaration_id: int,
@@ -472,22 +463,8 @@ def dts_depot_route(
 
 
 @router.get(
-    "/dts/declarations",
-    response_model=list[TaxDeclarationRead],
-    summary="Registre des declarations (tracabilite des depots)",
-)
-def dts_declarations_route(
-    type_declaration: str = Query(default=DECLARATION_DTS),
-    company: Company = Depends(get_current_company),
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-) -> list:
-    return list_declarations(db, company.id, type_declaration=type_declaration)
-
-
-@router.get(
     "/dts/{annee}/validation-xsd",
-    summary="Validation du fichier DTS contre le XSD officiel (si fourni)",
+    summary="Validation réglementaire DTS suspendue (LR02)",
 )
 def dts_validation_route(
     annee: int,
@@ -495,9 +472,4 @@ def dts_validation_route(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict:
-    try:
-        modele = construire_dts(db, company, annee, mode=DEPOT_EDI)
-        xml = build_dts_xml(modele)
-    except DtsError as exc:
-        raise http_error(exc) from exc
-    return valider_xsd(xml)
+    raise http_error(DtsError(DTS_HOLD))

@@ -287,7 +287,7 @@ def test_regularisation_ignore_les_biens_deja_sortis(db, ctx):
 
 
 def test_regularisation_stocks_saisie_et_total(db, ctx):
-    """La TVA sur stocks est saisie : elle s'ajoute au total à payer."""
+    """La régularisation saisie reste une hypothèse, sans dette fiscale déterminée."""
     _immobilisation(db, ctx, tva="12000", acquisition=date(2024, 1, 1))
     _vente(db, ctx)
     _achat_regle(db, ctx)
@@ -298,8 +298,11 @@ def test_regularisation_stocks_saisie_et_total(db, ctx):
     assert declaration["regularisation"]["montant_stocks"] == Decimal("500.00")
     assert declaration["regularisation"]["montant_stocks_a_saisir"] is False
     assert declaration["regularisation_totale"] == money(Decimal("7200.00") + Decimal("500"))
-    # TVA nette 1 600 + régularisations 7 700 = total à payer
-    assert declaration["total_a_payer"] == Decimal("9300.00")
+    assert declaration["tva_nette"] == Decimal("1600.00")
+    assert declaration["tva_nette"] + declaration["regularisation_totale"] == Decimal("9300.00")
+    assert declaration["total_a_payer"] is None
+    assert declaration["regularisation_qualifiee"] is None
+    assert declaration["depot_autorise"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +338,8 @@ def test_controles_activite_signalent_les_points_a_traiter(db, ctx):
     assert codes["activite.tva_non_declaree"]["niveau"] == "avertissement"
     assert codes["activite.ecritures_apres_effet"]["niveau"] == "avertissement"
     assert codes["activite.recap"]["niveau"] == "information"
-    assert "total à payer" in codes["activite.recap"]["message"]
+    assert "montant fiscal indéterminé" in codes["activite.recap"]["message"]
+    assert "total à payer" not in codes["activite.recap"]["message"]
     assert activite.controles_bloquants(list(codes.values())) == []
 
 
@@ -343,8 +347,15 @@ def test_controle_bloquant_si_echeance_de_30_jours_depassee(db, ctx):
     """Sans accusé de réception, le dépassement des 30 jours est bloquant."""
     evenement = _evenement(db, ctx, TYPE_CESSION, date(2026, 6, 30))
     assert activite.echeance_tva(evenement) == date(2026, 7, 30)  # < aujourd'hui
-    activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
+    from app.models import TaxDeclaration
+    historique = TaxDeclaration(
+        company_id=ctx["company"].id, type="TVA", periode="2026",
+        regime='4', statut="brouillon", montant=Decimal("2000.00"),
+    )
+    db.add(historique)
     db.commit()
+    # Ancien enregistrement synthétique, pas une création par le service suspendu.
+    assert historique.accuse_le is None
     codes = {
         controle["code"]: controle
         for controle in activite.controles_activite(db, ctx["company"], evenement)
@@ -354,50 +365,58 @@ def test_controle_bloquant_si_echeance_de_30_jours_depassee(db, ctx):
 
 
 def test_enregistrer_declaration_tva_au_registre_et_figeage(db, ctx):
-    """Le registre porte le régime, la période 1 et l'impôt à payer ; puis figeage."""
+    """Les créations et mutations sont suspendues ; le registre historique est préservé."""
     _vente(db, ctx)
     evenement = _evenement(db, ctx, TYPE_CESSION)
-    registre = activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
-    db.commit()
-    assert registre.type == "TVA"
-    assert registre.periode == "2026"
-    assert registre.regime == "4"
-    assert registre.statut == "brouillon"
-    assert registre.montant == Decimal("2000.00")
-    assert evenement.declaration_id == registre.id
-    assert "régime 4 / période 1" in (registre.notes or "")
-
-    # Idempotence, puis figeage après dépôt et accusé de réception
-    activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
-    db.commit()
-    assert activite.declaration_registre(db, ctx["company"].id, evenement).id == registre.id
-    activite.soumettre_declaration(db, registre, jour=date(2026, 7, 10))
-    activite.soumettre_declaration(db, registre, accuse_le=date(2026, 7, 15))
-    db.commit()
-    assert registre.statut == "acceptee"
-    assert registre.accuse_le == date(2026, 7, 15)
-    with pytest.raises(activite.ActiviteError):
+    from app.models import TaxDeclaration
+    assert activite.declaration_registre(db, ctx["company"].id, evenement) is None
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
         activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
+    assert evenement.declaration_id is None
+    assert db.query(TaxDeclaration).count() == 0
+
+    # Historique synthétique préexistant : lisible, jamais modifié par les sorties HOLD.
+    historique = TaxDeclaration(
+        company_id=ctx["company"].id, type="TVA", periode="2026",
+        regime="4", statut="acceptee", montant=Decimal("2000.00"),
+        accuse_le=date(2026, 7, 15), notes="régime 4 / période 1",
+    )
+    db.add(historique)
+    db.flush()
+    evenement.declaration_id = historique.id
+    db.commit()
+    assert activite.declaration_registre(db, ctx["company"].id, evenement).id == historique.id
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
+        activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
+        activite.soumettre_declaration(db, historique, jour=date(2026, 7, 10))
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
+        activite.soumettre_declaration(db, historique, accuse_le=date(2026, 7, 20))
+    db.commit()
+    db.refresh(historique)
+    assert historique.statut == "acceptee"
+    assert historique.accuse_le == date(2026, 7, 15)
+    assert historique.montant == Decimal("2000.00")
+    assert db.query(TaxDeclaration).count() == 1
 
 
 def test_releve_des_deductions_edi_au_regime_4(db, ctx):
-    """Le fichier EDI porte `<regime>4</regime>` et `<periode>1</periode>`."""
+    """Régime 4, période 1 et lignes consultables ; export suspendu."""
     _achat_regle(db, ctx)
     evenement = _evenement(db, ctx, TYPE_CESSION)
-    fichier = activite.construire_rd_sortie(db, ctx["company"], evenement)
-    assert fichier["regime"] == 4
-    assert fichier["periode"] == 1
-    assert "<regime>4</regime>" in fichier["xml"]
-    assert "<periode>1</periode>" in fichier["xml"]
-    assert "<annee>2026</annee>" in fichier["xml"]
-    assert fichier["nom_fichier"] == "ReleveDeductions_2026_CessionCessation_1.xml"
-    assert fichier["releve"]["totaux"]["nb_lignes"] == 1
+    assert evenement.regime_tva == 4 and evenement.periode == 1
+    debut, fin = activite.periode_declaration(db, ctx["company"].id, evenement)
+    releve = edi_tva.collect_rd_lines(db, ctx["company"], debut, fin)
+    assert releve["totaux"]["nb_lignes"] == 1
+    assert edi_tva.xml_filename(2026, 1, 4) == "ReleveDeductions_2026_CessionCessation_1.xml"
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
+        activite.construire_rd_sortie(db, ctx["company"], evenement)
 
 
 def test_releve_edi_refuse_sans_ligne_et_periodes_des_regimes_activite(db, ctx):
     """Un relevé vide est refusé ; la période doit être 1 pour les régimes 3 et 4."""
     evenement = _evenement(db, ctx, TYPE_CESSION)
-    with pytest.raises(edi_tva.EdiTvaError):
+    with pytest.raises(activite.ActiviteError, match="LR02-TVA"):
         activite.construire_rd_sortie(db, ctx["company"], evenement)
     edi_tva.validate_period(3, 1)
     edi_tva.validate_period(4, 1)
@@ -413,13 +432,21 @@ def test_situation_de_l_activite(db, ctx):
     assert activite.situation(db, ctx["company"], annee=ANNEE)["en_activite"] is True
 
     evenement = _evenement(db, ctx, TYPE_CESSION)
-    activite.enregistrer_declaration_tva(db, ctx["company"], evenement)
+    from app.models import TaxDeclaration
+    historique = TaxDeclaration(
+        company_id=ctx["company"].id, type="TVA", periode="2026",
+        regime='4', statut="brouillon", montant=Decimal("2000.00"),
+    )
+    db.add(historique)
     db.commit()
+
     situation = activite.situation(db, ctx["company"], annee=ANNEE)
     assert situation["en_activite"] is False
     assert situation["evenement"].id == evenement.id
     assert situation["registre"].regime == "4"
     assert situation["declaration"]["regime"] == 4
+    assert situation["declaration"]["total_a_payer"] is None
+    assert situation["declaration"]["depot_autorise"] is False
     assert "CGI art. 114" in situation["references"]["evenements"]
     assert "art. 150 bis" in situation["references"]["cessation_temporaire"]
     assert [evenement.id for evenement in situation["evenements"]] == [evenement.id]

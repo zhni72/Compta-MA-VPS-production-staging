@@ -340,13 +340,18 @@ def vat_return(
     nette = money(collectee - deductible)
     return {
         "company_id": company_id,
+        "statut_reglementaire": "HOLD", "depot_autorise": False,
+        "nature": "mouvements_comptables_non_declaratifs",
         "date_from": date_from,
         "date_to": date_to,
         "tva_collectee": collectee,
         "tva_deductible": deductible,
         "tva_nette": nette,
-        "tva_a_payer": nette if nette > 0 else money(0),
-        "credit_tva_a_reporter": money(-nette) if nette < 0 else money(0),
+        "solde_comptable_positif": max(nette, money(0)),
+        "tva_a_payer": None,
+        "solde_comptable_negatif_absolu": max(-nette, money(0)),
+        "credit_tva_a_reporter": None,
+        "montant_a_declarer": None,
         "echeance": vat_deadline(date_to, mode=mode),
         "mode_depot": mode,
         "detail": [

@@ -1277,11 +1277,9 @@ def pdf_bordereau_tva(
     month: int | None = None,
     quarter: int | None = None,
 ) -> bytes:
-    """Bordereau recapitulatif du releve des deductions TVA (avant depot EDI).
+    """Contrôle interne du relevé préparatoire TVA ; aucun fichier déposable.
 
-    Les donnees proviennent de `edi_tva.collect_rd_lines` : le document decrit
-    **exactement** le fichier XML a deposer (mêmes totaux, mêmes exclusions, mêmes
-    anomalies).
+    Les données arithmétiques proviennent de collect_rd_lines, sans droit fiscal présumé.
     """
     date_from, date_to = period_bounds(year, month=month, quarter=quarter)
     collecte = collect_rd_lines(db, company, date_from, date_to)
@@ -1308,7 +1306,7 @@ def pdf_bordereau_tva(
             lignes=[
                 ["Societe declarante", company.name],
                 ["Identifiant fiscal (IF)", str(company.fiscal_id or "non renseigne")],
-                ["Periode declaree", f"Exercice {year} - periode {periode}"],
+                ["Periode controlee", f"Exercice {year} - periode {periode}"],
                 ["Regime", "Mensuel" if regime == 1 else "Trimestriel"],
                 [
                     "Base de rattachement",
@@ -1317,10 +1315,10 @@ def pdf_bordereau_tva(
                     else "Date de facture",
                 ],
                 ["Nombre de lignes retenues", str(totaux["nb_lignes"])],
-                ["Base HT deductible", format_montant(totaux["mht"])],
-                ["TVA deductible", format_montant(totaux["tva"])],
+                ["Base HT preparatoire", format_montant(totaux["mht"])],
+                ["TVA preparatoire (hypothese)", format_montant(totaux["tva"])],
                 ["Total TTC", format_montant(totaux["ttc"])],
-                ["Fichier XML a deposer", xml_filename(year, periode, regime)],
+                ["Statut fiscal", "HOLD - NON DEPOSABLE ; aucun XML produit"],
             ],
         ),
         Tableau(
@@ -1364,7 +1362,7 @@ def pdf_bordereau_tva(
             or [["-", "Aucune anomalie detectee", "-"]],
         ),
         Tableau(
-            titre="Rappel des controles du depot EDI (DGI)",
+            titre="Parametres historiques de format - non qualifies",
             colonnes=(
                 Colonne("Controle", largeur=95),
                 Colonne("Valeur", largeur=65, alignement="right"),
@@ -1374,17 +1372,17 @@ def pdf_bordereau_tva(
                 ["Taille maximale du fichier", f"{MAX_XML_BYTES // 1000} Ko"],
                 ["Nombre maximal de lignes du fichier", str(limite_lignes())],
                 ["Lignes a TVA nulle", "hors releve (declaration principale)"],
-                ["TVA deductible declaree", format_montant(totaux["tva"])],
+                ["TVA du relevé préparatoire", format_montant(totaux["tva"])],
             ],
         ),
     ]
     document = _document(
-        titre=f"BORDEREAU - RELEVE DES DEDUCTIONS TVA {year} P{periode}",
-        sous_titre="Recapitulatif du fichier EDI a deposer sur SIMPL-TVA (DGI)",
+        titre=f"CONTROLE INTERNE TVA {year} P{periode}",
+        sous_titre="Contrôle préparatoire - NON DEPOSABLE (LR02)",
         entete=_entete(company, year, date_from, date_to),
         tableaux=tableaux,
         pied="Document genere par Compta MA - a joindre au dossier de travail (conservation 10 ans).",
-        provisoire=mention_provisoire(db, company.id, year),
+        provisoire="NON DEPOSABLE - qualification fiscale en attente",
     )
     return rendre_pdf(document)
 

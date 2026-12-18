@@ -580,7 +580,7 @@ def test_api_liasse_refusee_sans_exercice_clos(client, auth_headers, db, ctx):
     assert depot_sans_liasse.status_code == 404
 
 
-def test_api_paie_et_dts(client, auth_headers):
+def test_api_paie_et_dts(client, auth_headers, db, ctx):
     """P1.4 : API paie (salarié, bulletin, écriture, paiement) et DTS « 9421 »."""
     salarie = client.post(
         API + "/payroll/employees",
@@ -658,36 +658,50 @@ def test_api_paie_et_dts(client, auth_headers):
     assert [s["matricule"] for s in modele.json()["personnel_permanent"]] == ["API001"]
 
     xml = client.get(API + "/payroll/dts/2026/xml", headers=auth_headers)
-    assert xml.status_code == 200, xml.text
-    assert xml.headers["content-type"].startswith("application/xml")
-    assert "<TraitementEtSalaire " in xml.text  # modele officiel V5.1
-    assert "<totalMtIrPrelevePP>560.67</totalMtIrPrelevePP>" in xml.text
+    assert xml.status_code == 400, xml.text
+    assert "LR02-DTS" in xml.json()["detail"]
+    assert "content-disposition" not in xml.headers
+    assert modele.json()["depot_autorise"] is False
 
     validation_xsd = client.get(API + "/payroll/dts/2026/validation-xsd", headers=auth_headers)
-    assert validation_xsd.json()["valide"] is None  # XSD non fourni (écart n° 6)
+    assert validation_xsd.status_code == 400
+    assert "LR02-DTS" in validation_xsd.json()["detail"]
 
     efi = client.get(API + "/payroll/dts/2026/efi", headers=auth_headers)
     assert efi.status_code == 200
     assert efi.json()[0]["numero_cnss"] == "987654321"
 
     declaration = client.post(API + "/payroll/dts/2026/declaration", headers=auth_headers)
-    assert declaration.status_code == 201, declaration.text
-    assert declaration.json()["statut"] == "brouillon"
-    assert len(declaration.json()["fichier_hash"]) == 64
+    assert declaration.status_code == 400, declaration.text
+    assert "LR02-DTS" in declaration.json()["detail"]
+    assert efi.json()[0]["depot_autorise"] is False
 
-    depot = client.post(
-        API + f"/payroll/dts/declarations/{declaration.json()['id']}/depot",
-        headers=auth_headers,
-        json={"accuse_le": "2026-04-20"},
-    )
-    assert depot.status_code == 200, depot.text
-    assert depot.json()["statut"] == "acceptee"
     registre = client.get(API + "/payroll/dts/declarations", headers=auth_headers)
-    assert len(registre.json()) == 1
+    assert registre.status_code == 200
+    assert registre.json() == []
 
+    # Historique synthétique : l'API refuse aussi la mutation d'un ID existant.
+    from app.models import TaxDeclaration
+    historique = TaxDeclaration(company_id=ctx["company"].id, type="DTS",
+        periode="2026", statut="brouillon", montant=Decimal("560.67"))
+    db.add(historique)
+    db.commit()
+    depot = client.post(
+        API + f"/payroll/dts/declarations/{historique.id}/depot",
+        headers=auth_headers, json={"accuse_le": "2026-04-20"},
+    )
+    assert depot.status_code == 400, depot.text
+    assert "LR02-DTS" in depot.json()["detail"]
+    registre = client.get(API + "/payroll/dts/declarations", headers=auth_headers)
+    assert registre.status_code == 200
+    assert len(registre.json()) == 1
+    assert registre.json()[0]["statut"] == "brouillon"
+    db.refresh(historique)
+    assert historique.accuse_le is None
     fiche = client.get(API + "/payroll/dts/2026/fiche-pdf", headers=auth_headers)
     assert fiche.status_code == 200
     assert fiche.content.startswith(b"%PDF-")
+    assert "CONTROLE_NON_DEPOSABLE" in fiche.headers["content-disposition"]
 
 
 def test_api_greffe_depot_pieces_paiement_et_certificat(

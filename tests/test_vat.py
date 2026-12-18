@@ -94,8 +94,13 @@ def test_declaration_tva_collectee_et_deductible(db, ctx):
     assert declaration["tva_collectee"] == Decimal("300.00")  # 200 (20 %) + 100 (10 %)
     assert declaration["tva_deductible"] == Decimal("100.00")
     assert declaration["tva_nette"] == Decimal("200.00")
-    assert declaration["tva_a_payer"] == Decimal("200.00")
-    assert declaration["credit_tva_a_reporter"] == Decimal("0.00")
+    assert declaration["solde_comptable_positif"] == Decimal("200.00")
+    assert declaration["solde_comptable_negatif_absolu"] == Decimal("0.00")
+    assert declaration["tva_a_payer"] is None
+    assert declaration["credit_tva_a_reporter"] is None
+    assert declaration["montant_a_declarer"] is None
+    assert declaration["statut_reglementaire"] == "HOLD"
+    assert declaration["depot_autorise"] is False
     # R01 : T1 2026 -> teledeclaration avant fin avril 2026 (art. 111).
     assert declaration["echeance"] == date(2026, 4, 30)
 
@@ -121,8 +126,13 @@ def test_credit_de_tva_a_reporter(db, ctx):
     assert declaration["tva_collectee"] == Decimal("0.00")
     assert declaration["tva_deductible"] == Decimal("200.00")
     assert declaration["tva_nette"] == Decimal("-200.00")
-    assert declaration["tva_a_payer"] == Decimal("0.00")
-    assert declaration["credit_tva_a_reporter"] == Decimal("200.00")
+    assert declaration["solde_comptable_positif"] == Decimal("0.00")
+    assert declaration["solde_comptable_negatif_absolu"] == Decimal("200.00")
+    assert declaration["tva_a_payer"] is None
+    assert declaration["credit_tva_a_reporter"] is None
+    assert declaration["montant_a_declarer"] is None
+    assert declaration["statut_reglementaire"] == "HOLD"
+    assert declaration["depot_autorise"] is False
 
 
 def test_recapitulatif_des_ventes_par_taux(db, ctx):

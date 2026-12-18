@@ -42,6 +42,7 @@ from app.services import banking
 from app.services import closing as cloture
 from app.services import etats_synthese as synthese
 from app.services import edi_dts
+from app.services.vat_reconciliation import rapprochement_preparatoire, TVA_HOLD
 from app.services import greffe as depot_greffe
 from app.services import liasse_edi
 from app.services import payroll as paie
@@ -51,7 +52,6 @@ from app.services import stocks as magasin
 from app.services.edi_tva import (
     BASE_PERIODE_DEFAUT,
     BASES_PERIODE,
-    build_rd_xml,
     collect_rd_lines,
     controle_taille,
     regime_code,
@@ -462,7 +462,7 @@ def tableau_de_bord(
         tva_regime=company.vat_regime,
         tva_collectee=tva["tva_collectee"],
         tva_deductible=tva["tva_deductible"],
-        tva_a_payer=tva["tva_a_payer"],
+        tva_solde_comptable=tva["tva_nette"],
         echeance_tva=prochaine_tva["echeance"],
         echeance_tva_periode=prochaine_tva["periode"],
         echeance_tva_en_retard=prochaine_tva["en_retard"],
@@ -1479,9 +1479,10 @@ def page_tva(
         "tva_declaration.html",
         user=user,
         company=company,
-        title="Déclaration de TVA",
+        title="TVA — contrôle préparatoire",
         active="tva",
         declaration=declaration,
+        rapprochement=rapprochement_preparatoire(db, company, debut, fin),
         ventilation_ventes=vat_summary_by_rate(
             db, company.id, debut, fin, invoice_type="vente"
         ),
@@ -1520,15 +1521,17 @@ def _base_periode_edi(valeur: str) -> str:
 
 
 def _prorata_edi(valeur: str) -> Decimal:
-    """Prorata de deduction saisi en pourcentage (100 = deduction integrale).
-
-    Le prorata est applique a la TVA deductible (CGI art. 106) ; hors bornes
-    (0, 100], la deduction est consideree comme integrale.
-    """
-    pourcentage = Decimal(str(safe_float(valeur, 100.0)))
-    if not Decimal("0") < pourcentage <= Decimal("100"):
-        return Decimal("1")
-    return (pourcentage / Decimal("100")).quantize(Decimal("0.0001"))
+    """Hypothèse explicite, jamais remplacée silencieusement par 100 %."""
+    try:
+        pourcentage = Decimal(valeur.strip().replace(",", "."))
+        if not pourcentage.is_finite() or not Decimal("0") < pourcentage <= Decimal("100"):
+            raise ValueError("Prorata de contrôle hors limites (0, 100].")
+    except ArithmeticError as exc:
+        raise ValueError("Prorata de contrôle invalide.") from exc
+    fraction = (pourcentage / Decimal("100")).quantize(Decimal("0.0001"))
+    if fraction == 0:
+        raise ValueError("Prorata de contrôle trop faible pour la précision disponible.")
+    return fraction
 
 
 @router.get("/tva/edi", response_class=HTMLResponse)
@@ -1554,7 +1557,10 @@ def page_tva_edi(
     regime = regime_code(company)
     periode = int(month or quarter or 0)
     base_periode = _base_periode_edi(base_periode)
-    prorata_valeur = _prorata_edi(taux_prorata)
+    try:
+        prorata_valeur = _prorata_edi(taux_prorata)
+    except ValueError as exc:
+        return redirect_to("/tva/edi", str(exc), "warning")
     collecte = collect_rd_lines(
         db,
         company,
@@ -1569,7 +1575,7 @@ def page_tva_edi(
         "tva_edi.html",
         user=user,
         company=company,
-        title="Relevé des déductions TVA (export EDI)",
+        title="Relevé préparatoire des déductions TVA",
         active="tva-edi",
         collecte=collecte,
         lignes=collecte["lignes"],
@@ -1591,7 +1597,6 @@ def page_tva_edi(
         exercice=exercice,
         month=month,
         quarter=quarter,
-        nom_fichier=xml_filename(exercice, periode, regime),
     )
 
 
@@ -1612,43 +1617,7 @@ def telecharger_tva_edi(
 ) -> Response:
     if company is None:
         return redirect_to("/parametres/societe", "Créez d'abord votre société.", "warning")
-    debut, fin, libelle, exercice, month, quarter = _periode_edi(
-        company, read_year(request, db, company, year, date.today().year), month, quarter
-    )
-    regime = regime_code(company)
-    periode = int(month or quarter or 0)
-    base_periode = _base_periode_edi(base_periode)
-    prorata_valeur = _prorata_edi(taux_prorata)
-    try:
-        collecte = collect_rd_lines(
-            db,
-            company,
-            debut,
-            fin,
-            include_zero_vat=include_zero == "1",
-            prorata=prorata_valeur,
-            base_periode=base_periode,
-        )
-        xml = build_rd_xml(
-            identifiant_fiscal=company.fiscal_id or "",
-            annee=exercice,
-            periode=periode,
-            regime=regime,
-            lignes=collecte["lignes"],
-            tx_unit=tx_unit,
-            declarant_nom=company.name,
-            inclure_prorata=prorata == "1",
-        )
-        controle_taille(xml)
-    except AccountingError as exc:
-        return redirect_to("/tva/edi", f"Export impossible : {exc}", "error")
-    return Response(
-        content=xml,
-        media_type="application/xml",
-        headers={
-            "Content-Disposition": f'attachment; filename="{xml_filename(exercice, periode, regime)}"'
-        },
-    )
+    return redirect_to("/tva/edi", TVA_HOLD, "error")
 
 
 # ---------------------------------------------------------------------------
@@ -4251,21 +4220,7 @@ def dts_xml_web(
     redirection = _societe_pdf(company)
     if redirection is not None:
         return redirection
-    exercice = read_year(request, db, company, year, date.today().year)
-    try:
-        modele = edi_dts.construire_dts(db, company, exercice)
-        xml = edi_dts.build_dts_xml(modele)
-    except edi_dts.DtsError as exc:
-        return redirect_to("/paie", f"Erreur : {exc}", "error")
-    return Response(
-        content=xml.encode("utf-8"),
-        media_type="application/xml",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{edi_dts.xml_filename(company, exercice)}"'
-            )
-        },
-    )
+    return redirect_to("/paie", edi_dts.DTS_HOLD, "error")
 
 
 @router.get("/paie/dts.pdf")
@@ -4286,7 +4241,7 @@ def dts_pdf_web(
     except edi_dts.DtsError as exc:
         return redirect_to("/paie", f"Erreur : {exc}", "error")
     return _reponse_pdf(
-        edi_dts.pdf_bordereau_dts(modele), f"DTS_{exercice}_recapitulatif.pdf"
+        edi_dts.pdf_bordereau_dts(modele), f"CONTROLE_NON_DEPOSABLE_DTS_{exercice}.pdf"
     )
 
 

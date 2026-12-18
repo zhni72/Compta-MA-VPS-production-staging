@@ -339,6 +339,8 @@ def declaration_tva_sortie(
         db, company, evenement, montant_stocks=montant_stocks
     )
     declaration = {
+        "statut_reglementaire": "HOLD", "depot_autorise": False,
+        "nature": "controle_preparatoire_non_deposable",
         "evenement_id": evenement.id,
         "annonce": evenement.type_libelle,
         "annee": evenement.date_effet.year,
@@ -353,7 +355,8 @@ def declaration_tva_sortie(
         "tva_nette": tva["tva_nette"],
         "tva_a_payer": tva["tva_a_payer"],
         "regularisation_totale": regularisation["total"],
-        "total_a_payer": money(tva["tva_a_payer"] + regularisation["total"]),
+        "total_a_payer": None,
+        "regularisation_qualifiee": None,
         "credit_a_reporter": tva["credit_tva_a_reporter"],
         "delais": delais(evenement),
     }
@@ -446,8 +449,8 @@ def controles_activite(
         f"{evenement.regime_tva} (période {evenement.periode}) : TVA de la période "
         f"{declaration['date_from'].isoformat()} → {declaration['date_to'].isoformat()} "
         f"= {declaration['tva_nette']} DH, régularisations "
-        f"{declaration['regularisation_totale']} DH, total à payer "
-        f"{declaration['total_a_payer']} DH (échéance "
+        f"{declaration['regularisation_totale']} DH (hypothèse non qualifiée), "
+        f"montant fiscal indéterminé (échéance indicative "
         f"{echeance_tva(evenement).isoformat()}).",
     )
     return controles
@@ -484,56 +487,8 @@ def enregistrer_declaration_tva(
     La declaration est **brouillon** ; une declaration deja deposee est **figee**
     (aucune regeneration silencieuse). L'evenement est relie a sa declaration.
     """
-    declaration = declaration or declaration_tva_sortie(db, company, evenement)
-    registre = declaration_registre(db, company.id, evenement)
-    if registre is not None and registre.statut != DECLARATION_BROUILLON:
-        raise ActiviteError(
-            f"La déclaration TVA {registre.periode} (régime {registre.regime}) est déjà "
-            f"« {registre.statut_libelle} » : elle ne peut plus être régénérée."
-        )
-    if registre is None:
-        registre = TaxDeclaration(
-            company_id=company.id,
-            fiscal_year_id=get_fiscal_year(db, company.id, evenement.date_effet.year).id,
-            type=DECLARATION_TVA,
-            periode=str(evenement.date_effet.year),
-            regime=str(evenement.regime_tva),
-            mode_depot=mode_depot,
-            statut=DECLARATION_BROUILLON,
-        )
-        db.add(registre)
-        db.flush()
-    registre.regime = str(evenement.regime_tva)
-    registre.mode_depot = mode_depot
-    registre.montant = declaration["total_a_payer"]
-    registre.nb_lignes = len(declaration["tva"]["detail"])
-    registre.notes = (
-        f"{evenement.type_libelle} au {evenement.date_effet.isoformat()} — "
-        f"régime {evenement.regime_tva} / période {evenement.periode} : TVA "
-        f"{declaration['date_from'].isoformat()} → {declaration['date_to'].isoformat()} "
-        f"= {declaration['tva_nette']} DH, régularisations "
-        f"{declaration['regularisation_totale']} DH, total "
-        f"{declaration['total_a_payer']} DH, échéance "
-        f"{echeance_tva(evenement).isoformat()}."
-    )
-    evenement.declaration_id = registre.id
-    db.flush()
-    log_action(
-        db,
-        action="ACTIVITY_TVA_RECORDED",
-        entity="TaxDeclaration",
-        entity_id=registre.id,
-        user_id=user_id,
-        company_id=company.id,
-        payload={
-            "evenement_id": evenement.id,
-            "type_evenement": evenement.type,
-            "regime": registre.regime,
-            "periode": registre.periode,
-            "total_a_payer": str(registre.montant),
-        },
-    )
-    return registre
+    from app.services.vat_reconciliation import TVA_HOLD
+    raise ActiviteError(TVA_HOLD)
 
 
 # ---------------------------------------------------------------------------
@@ -557,47 +512,8 @@ def construire_rd_sortie(
     meme fichier que le releve mensuel/trimestriel, transmis avec la declaration de
     cession ou de cessation.
     """
-    from app.services import edi_tva  # noqa: PLC0415 - import local (anti-cycle)
-
-    date_from, date_to = periode_declaration(db, company.id, evenement)
-    taux_prorata = Decimal(str(prorata))
-    releve = edi_tva.collect_rd_lines(
-        db,
-        company,
-        date_from,
-        date_to,
-        include_zero_vat=include_zero_vat,
-        prorata=taux_prorata,
-        base_periode=base_periode or edi_tva.BASE_PERIODE_DEFAUT,
-    )
-    xml = edi_tva.build_rd_xml(
-        identifiant_fiscal=company.fiscal_id or "",
-        annee=evenement.date_effet.year,
-        periode=evenement.periode,
-        regime=evenement.regime_tva,
-        lignes=releve["lignes"],
-        tx_unit=tx_unit,
-        declarant_nom=company.name,
-        inclure_prorata=taux_prorata != Decimal("1"),
-        max_lignes=max_lignes,
-    )
-    return {
-        "annee": evenement.date_effet.year,
-        "periode": evenement.periode,
-        "regime": evenement.regime_tva,
-        "date_from": date_from,
-        "date_to": date_to,
-        "xml": xml,
-        "nom_fichier": edi_tva.xml_filename(
-            evenement.date_effet.year, evenement.periode, evenement.regime_tva
-        ),
-        "taille": len(xml.encode("utf-8")),
-        "releve": releve,
-        "references": (
-            "Annexe 1 EDI Simpl-TVA « correspondance balise RD V4.0 » : régime 3 "
-            "(cessation temporaire) / 4 (cession ou cessation), période 1"
-        ),
-    }
+    from app.services.vat_reconciliation import TVA_HOLD
+    raise ActiviteError(TVA_HOLD)
 
 
 def situation(db: Session, company: Company, *, annee: int | None = None) -> dict:
@@ -637,38 +553,6 @@ def soumettre_declaration(
     user_id: int | None = None,
 ) -> TaxDeclaration:
     """Enregistre le **depot** (ou l'accuse de reception) de la declaration TVA."""
-    from app.models import DECLARATION_ACCEPTEE, DECLARATION_REJETEE, DECLARATION_SOUMISE
+    from app.services.vat_reconciliation import TVA_HOLD
+    raise ActiviteError(TVA_HOLD)
 
-    jour_fourni = jour is not None
-    jour = jour or date.today()
-    if registre.statut in (DECLARATION_ACCEPTEE, DECLARATION_REJETEE):
-        raise ActiviteError(
-            f"La déclaration {registre.type} {registre.periode} est déjà "
-            f"« {registre.statut_libelle} » : aucun nouveau dépôt possible."
-        )
-    if accuse_le is not None:
-        registre.statut = DECLARATION_ACCEPTEE
-        registre.accuse_le = accuse_le
-    elif motif_rejet:
-        registre.statut = DECLARATION_REJETEE
-        registre.motif_rejet = motif_rejet
-    else:
-        registre.statut = DECLARATION_SOUMISE
-    if jour_fourni or registre.soumise_le is None:
-        registre.soumise_le = jour
-    db.flush()
-    log_action(
-        db,
-        action="ACTIVITY_TVA_SUBMITTED",
-        entity="TaxDeclaration",
-        entity_id=registre.id,
-        user_id=user_id,
-        company_id=registre.company_id,
-        payload={
-            "periode": registre.periode,
-            "regime": registre.regime,
-            "statut": registre.statut,
-            "accuse_le": accuse_le.isoformat() if accuse_le else None,
-        },
-    )
-    return registre

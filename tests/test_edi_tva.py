@@ -197,71 +197,24 @@ def test_xml_conforme_a_l_annexe_rd(db, ctx):
     )
     resultat = collect_rd_lines(db, ctx["company"], *T1_2026)
 
-    xml = build_rd_xml(
-        identifiant_fiscal="1234567",
-        annee=2026,
-        periode=1,
-        regime=2,
-        lignes=resultat["lignes"],
-    )
-    for balise in (
-        "DeclarationReleveDeduction",
-        "identifiantFiscal",
-        "annee",
-        "periode",
-        "regime",
-        "releveDeductions",
-        "rd",
-        "ord",
-        "num",
-        "des",
-        "mht",
-        "tva",
-        "ttc",
-        "refF",
-        "if",
-        "nom",
-        "ice",
-        "tx",
-        "mp",
-        "id",
-        "dpai",
-        "dfac",
-    ):
-        assert f"<{balise}>" in xml and f"</{balise}>" in xml, balise
-
-    assert '<?xml version="1.0" encoding="UTF-8"' in xml
-    assert "<identifiantFiscal>1234567</identifiantFiscal>" in xml
-    assert "<annee>2026</annee>" in xml
-    assert "<periode>1</periode>" in xml
-    assert "<regime>2</regime>" in xml
-    assert "<ord>1</ord>" in xml
-    assert "<num>F-0126-1906426</num>" in xml
-    assert "<mht>98.33</mht>" in xml
-    assert "<tva>19.67</tva>" in xml
-    assert "<ttc>118.00</ttc>" in xml
-    assert "<if>1086826</if>" in xml  # IF fournisseur : 7 chiffres, utilise tel quel
-    assert "<ice>001524628000001</ice>" in xml
-    assert "<tx>20</tx>" in xml  # unite « pourcentage » confirmee par l'exemple DGI
-    assert "<prorata>" not in xml  # non declaree dans le XSD officiel DGI
-    assert "<id>1</id>" in xml  # espece
-    assert "<dpai>2026-01-19</dpai>" in xml
-    assert "<dfac>2026-01-02</dfac>" in xml
-    assert xml.count("<rd>") == xml.count("</rd>") == 1
-    # Aucune virgule decimale : le separateur EDI est le point.
-    assert not re.search(r"<mht>\d+,\d+</mht>", xml)
-
-    # Option : <prorata> pour les plateformes qui l'exigent (annexe papier).
-    xml_prorata = build_rd_xml(
-        identifiant_fiscal="1234567",
-        annee=2026,
-        periode=1,
-        regime=2,
-        lignes=resultat["lignes"],
-        inclure_prorata=True,
-    )
-    assert "<prorata>100</prorata>" in xml_prorata  # pourcentage (exemple officiel DGI)
-    assert "<tx>20</tx>" in xml_prorata
+    assert len(resultat["lignes"]) == 1
+    ligne = resultat["lignes"][0]
+    assert ligne.ordre == 1
+    assert ligne.num == "F-0126-1906426"
+    assert ligne.mht == Decimal("98.33")
+    assert ligne.tva == Decimal("19.67")
+    assert ligne.ttc == Decimal("118.00")
+    assert ligne.if_fournisseur == "1086826"
+    assert ligne.ice_fournisseur == "001524628000001"
+    assert ligne.taux == Decimal("20")
+    assert ligne.prorata == Decimal("1")
+    assert ligne.mode_id == 1
+    assert ligne.date_paiement == date(2026, 1, 19)
+    assert ligne.date_facture == date(2026, 1, 2)
+    for inclure in (False, True):
+        with pytest.raises(EdiTvaError, match="LR02-TVA"):
+            build_rd_xml(identifiant_fiscal="1234567", annee=2026, periode=1,
+                         regime=2, lignes=resultat["lignes"], inclure_prorata=inclure)
 
 
 def test_identifiant_fiscal_7_ou_8_chiffres_sans_transformation(db, ctx):
@@ -316,32 +269,15 @@ def test_limite_de_lignes_du_releve_parametrable(db, ctx):
     lignes_ok = [
         RdLigne(**{**modele.__dict__, "ordre": index}) for index in range(1, 128)
     ]
-    xml = build_rd_xml(
-        identifiant_fiscal="1234567", annee=2026, periode=1, regime=2, lignes=lignes_ok
-    )
-    assert "<ord>127</ord>" in xml
-
+    assert len(lignes_ok) == limite_lignes()
+    assert lignes_ok[-1].ordre == 127
     lignes_ko = lignes_ok + [RdLigne(**{**modele.__dict__, "ordre": 128})]
-    with pytest.raises(EdiTvaError):
-        build_rd_xml(
-            identifiant_fiscal="1234567",
-            annee=2026,
-            periode=1,
-            regime=2,
-            lignes=lignes_ko,
-        )
-
-    # La limite reelle etant a confirmer aupres de la DGI (annexe V4.0 : « Entier »),
-    # elle peut etre relevee sans modification du code.
-    xml_etendu = build_rd_xml(
-        identifiant_fiscal="1234567",
-        annee=2026,
-        periode=1,
-        regime=2,
-        lignes=lignes_ko,
-        max_lignes=500,
-    )
-    assert "<ord>128</ord>" in xml_etendu
+    assert len(lignes_ko) > limite_lignes()
+    assert len(lignes_ko) <= limite_lignes(500)
+    for lignes, maximum in ((lignes_ok, 127), (lignes_ko, 127), (lignes_ko, 500)):
+        with pytest.raises(EdiTvaError, match="LR02-TVA"):
+            build_rd_xml(identifiant_fiscal="1234567", annee=2026, periode=1,
+                         regime=2, lignes=lignes, max_lignes=maximum)
 
 
 def test_unite_de_tx_parametrable():
@@ -527,17 +463,10 @@ def test_prorata_reduit_la_tva_deductible(db, ctx):
     assert partiel["totaux"]["tva"] == Decimal("17.70")
     assert any("Prorata" in anomalie["motif"] for anomalie in partiel["anomalies"])
 
-    xml = build_rd_xml(
-        identifiant_fiscal="1234567",
-        annee=2026,
-        periode=1,
-        regime=2,
-        lignes=partiel["lignes"],
-        inclure_prorata=True,
-    )
-    assert "<tva>17.70</tva>" in xml
-    assert "<prorata>90</prorata>" in xml
-    assert "<ttc>116.03</ttc>" in xml
+    assert ligne.prorata == Decimal("0.90")
+    with pytest.raises(EdiTvaError, match="LR02-TVA"):
+        build_rd_xml(identifiant_fiscal="1234567", annee=2026, periode=1,
+                     regime=2, lignes=partiel["lignes"], inclure_prorata=True)
 
     with pytest.raises(EdiTvaError):
         collect_rd_lines(db, ctx["company"], *T1_2026, prorata=Decimal("1.5"))
@@ -648,32 +577,26 @@ def test_releve_edi_refuse_une_ligne_incoherente(db, ctx):
             regime=1,
             lignes=[ligne],
         )
-    assert "lignes incoherentes" in str(exc.value)
-    assert "taux/base" in str(exc.value)
+    assert "LR02-TVA" in str(exc.value)
 
 
 def test_xml_releve_partiellement_regle_coherent(db, ctx):
-    """Le XML produit porte la meme fraction pour la base et la TVA (P0.2)."""
+    """Les lignes préparatoires conservent la même fraction base/TVA ; export HOLD."""
     tiers = fournisseur(db, ctx)
     facture = achat(db, ctx, tiers, reference="F-PARTIEL-XML")
     register_payment(
         db, facture, amount="59.00", payment_date=date(2026, 1, 19), method="espece"
     )
     resultat = collect_rd_lines(db, ctx["company"], *T1_2026)
-    xml = build_rd_xml(
-        identifiant_fiscal="1234567",
-        annee=2026,
-        periode=1,
-        regime=1,
-        lignes=resultat["lignes"],
-    )
-    mht = Decimal(re.search(r"<mht>([\d.]+)</mht>", xml).group(1))
-    tva = Decimal(re.search(r"<tva>([\d.]+)</tva>", xml).group(1))
-    ttc = Decimal(re.search(r"<ttc>([\d.]+)</ttc>", xml).group(1))
-    assert mht == Decimal("49.17")  # et non 98.33 (base facture complete)
-    assert tva == Decimal("9.84")
-    assert ttc == mht + tva  # identite verifiee dans le fichier depose
-    assert abs(tva - mht * Decimal("0.20")) <= Decimal("0.02")
+    assert len(resultat["lignes"]) == 1
+    ligne = resultat["lignes"][0]
+    assert ligne.mht == Decimal("49.17")
+    assert ligne.tva == Decimal("9.84")
+    assert ligne.ttc == ligne.mht + ligne.tva
+    assert abs(ligne.tva - ligne.mht * Decimal("0.20")) <= Decimal("0.02")
+    with pytest.raises(EdiTvaError, match="LR02-TVA"):
+        build_rd_xml(identifiant_fiscal="1234567", annee=2026, periode=1,
+                     regime=1, lignes=resultat["lignes"])
 
 
 def test_prorata_saisi_en_pourcentage_dans_l_interface():
@@ -683,9 +606,11 @@ def test_prorata_saisi_en_pourcentage_dans_l_interface():
     assert _prorata_edi("100") == Decimal("1")
     assert _prorata_edi("50") == Decimal("0.5")
     assert _prorata_edi("33,33") == Decimal("0.3333")
-    assert _prorata_edi("") == Decimal("1")  # saisie vide : deduction totale
-    assert _prorata_edi("0") == Decimal("1")  # hors bornes (0 exclu)
-    assert _prorata_edi("250") == Decimal("1")  # hors bornes (100 maxi)
+    assert _prorata_edi("33.33") == Decimal("0.3333")
+    assert _prorata_edi(" 50 ") == Decimal("0.5")
+    for invalide in ("", "0", "250", "-1", "NaN", "Infinity", "abc", "0,00001"):
+        with pytest.raises(ValueError, match="Prorata"):
+            _prorata_edi(invalide)
 
 
 def test_ice_fournisseur_controle_a_la_creation(db, ctx):

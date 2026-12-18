@@ -594,11 +594,10 @@ def _rubriques_personnel(db: Session, company: Company, annee: int) -> dict:
 
     modele = construire_dts(db, company, annee)
     totaux = modele["totaux"]
-    edi = modele["totaux_edi"]
-    source = f"DTS « 9421 » {annee} (J6)"
+    source = f"Bulletins de paie {annee} — contrôle DTS provisoire non qualifié (J6)"
     return {
         "personnel:effectif": _rubrique(
-            Decimal(totaux["nb_salaries"]), "Effectif déclaré à la DTS", source
+            Decimal(totaux["nb_salaries"]), "Effectif des bulletins validés", source
         ),
         "personnel:permanent_effectif": _rubrique(
             Decimal(len(modele["personnel_permanent"])), "Effectif permanent", source
@@ -630,15 +629,15 @@ def _rubriques_personnel(db: Session, company: Company, annee: int) -> dict:
             totaux["cout_employeur"], "Personnel — coût employeur", source
         ),
         "personnel:brut_permanent": _rubrique(
-            edi["totalMtRevenuBrutImposablePP"],
+            money(sum((s["brut_imposable"] for s in modele["personnel_permanent"]), Decimal("0"))),
             "Personnel permanent — brut imposable",
             source,
         ),
         "personnel:brut_occasionnel": _rubrique(
-            edi["totalMtBrutSommesPO"], "Personnel occasionnel — brut", source
+            money(sum((s["brut_imposable"] for s in modele["personnel_occasionnel"]), Decimal("0"))), "Personnel occasionnel — brut imposable provisoire", source
         ),
         "personnel:brut_stagiaires": _rubrique(
-            edi["totalMtBrutTraitSalaireSTG"], "Stagiaires — brut", source
+            money(sum((s["brut_imposable"] for s in modele["stagiaires"]), Decimal("0"))), "Stagiaires — brut imposable provisoire", source
         ),
     }
 

@@ -17,6 +17,7 @@ from sqlalchemy import engine_from_config, pool
 from sqlalchemy.engine import make_url
 
 import app.models  # noqa: F401 - enregistre toutes les tables dans Base.metadata
+from app.models import fiscal_evidence  # noqa: F401 - registre LR02
 from app.core.config import settings
 from app.db.base import Base
 
