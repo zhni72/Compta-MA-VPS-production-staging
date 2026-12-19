@@ -142,6 +142,9 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
         TableStyle,
     )
 
+    from app.core.config import settings
+
+    demo = settings.is_demo
     feuille = getSampleStyleSheet()
     style_titre = ParagraphStyle(
         "titre", parent=feuille["Title"], fontSize=15, spaceAfter=4
@@ -224,6 +227,16 @@ def rendre_pdf(document: Document, taille_max: int | None = TAILLE_MAX_GREFFE) -
 
     def decorer(canvas, doc):  # noqa: ANN001
         """Filigrane (brouillon) et pied de page sur chaque page."""
+        if demo:
+            # Identification dans la marge haute existante, sans pagination.
+            canvas.saveState()
+            canvas.setFont("Helvetica-Bold", 8)
+            canvas.setFillColor(colors.HexColor("#92400E"))
+            canvas.drawCentredString(
+                A4[0] / 2, A4[1] - 8 * mm,
+                texte_pdf("DEMO - Données fictives de formation, sans valeur comptable ni fiscale."),
+            )
+            canvas.restoreState()
         canvas.saveState()
         if document.filigrane:
             canvas.setFont("Helvetica-Bold", 42)

@@ -1259,7 +1259,7 @@ def pdf_bulletin_paie(bulletin: dict) -> bytes:
                 f"{format_date_fr(salarie.get('date_entree'))}"],
         tableaux=tableaux,
         pied=bulletin.get("provisoire")
-        or "Document genere par Compta MA - baremes 2026 a valider par l'expert-comptable.",
+        or f"Periode de paie {bulletin['periode']} - validation par l'expert-comptable requise.",
         filigrane="PROVISOIRE" if bulletin.get("provisoire") else None,
     )
     return rendre_pdf(document)
