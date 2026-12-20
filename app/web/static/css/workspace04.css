@@ -92,3 +92,24 @@ summary{cursor:pointer;color:var(--navy);font-weight:650;min-height:30px;padding
 @media (max-width:600px) { .ws-directory,.ws-admin-tools { grid-template-columns:minmax(0,1fr); } }
 @media (pointer:coarse), (max-width:600px) { .personal-menu>summary, .ws-context-toggle:not([hidden]), .sidebar a { min-height:44px; } }
 @media print { .ws-directory,.ws-admin-tools { display:block; } }
+
+/* Training Premium — scoped to the pedagogical workspace. */
+.tp-training .tp-nav { display:flex; flex-wrap:wrap; gap:8px; margin-block:18px; }
+.tp-training .tp-nav a { color:#142d4e; background:#fff; border:1px solid var(--border); border-radius:8px; padding:10px 14px; font-weight:600; }
+.tp-training .tp-nav a:hover { color:#087f78; border-color:#087f78; }
+.tp-training .tp-reference { color:#475569; font-size:.875rem; font-weight:600; overflow-wrap:anywhere; }
+.tp-training .tp-result[hidden] { display:none!important; }
+.tp-training .tp-filter { padding:14px 18px; }
+.tp-training .tp-filter input { width:100%; max-width:620px; }
+.tp-training .tp-proof { background:#f4f7fa; border:1px solid var(--border); border-radius:10px; padding:12px; margin-block:12px; min-width:0; }
+.tp-training .tp-proof h4 { margin:0 0 8px; }
+.tp-training .tp-proof table { width:100%; }
+.tp-training .tp-proof th,.tp-training .tp-proof td { white-space:normal; }
+.tp-training .tp-warning { color:#92400e; font-weight:600; }
+.tp-training .tp-steps { padding-inline-start:24px; line-height:1.65; }
+.tp-training .tp-entries { border:1px solid var(--border); border-radius:10px; margin-block:12px; padding:12px; min-width:0; }
+.tp-training .tp-entry { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--border); }
+.tp-training .tp-entry input { width:20px; height:20px; flex:none; }
+.tp-training .tp-entry span { min-width:0; overflow-wrap:anywhere; }
+.tp-training .tp-entry small { display:block; color:#475569; }
+@media(max-width:600px) { .tp-training .tp-nav a { flex:1 1 42%; text-align:center; } .tp-training .tp-proof { padding:8px; } }

@@ -48,6 +48,11 @@ class TrainingMember(Base):
 
 class TrainingTask(Base):
     __tablename__ = 'training_tasks'
+    __table_args__ = (
+        CheckConstraint("(work_type = 'text' AND fiscal_year IS NULL) OR (work_type = 'entry' AND fiscal_year IS NOT NULL)", name=conv('ck_training_task_work_type')),
+    )
+    work_type: Mapped[str] = mapped_column(String(12), default="text", server_default="text")
+    fiscal_year: Mapped[int | None] = mapped_column()
     id: Mapped[int] = mapped_column(primary_key=True)
     space_id: Mapped[int] = mapped_column(ForeignKey('training_spaces.id'), index=True)
     title: Mapped[str] = mapped_column(String(150))
@@ -67,6 +72,18 @@ class TrainingSubmission(Base):
     feedback: Mapped[str | None] = mapped_column(Text)
     reviewed_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class TrainingSubmissionEntry(Base):
+    """Lien de preuve explicite, jamais inféré à partir d'un libellé comptable."""
+    __tablename__ = 'training_submission_entries'
+    __table_args__ = (
+        ForeignKeyConstraint(['task_id', 'user_id'], ['training_submissions.task_id', 'training_submissions.user_id'], name='fk_training_entry_submission'),
+        Index('ix_training_submission_entries_entry_id', 'entry_id'),
+    )
+    task_id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey('entries.id', ondelete='RESTRICT'), primary_key=True)
 
 
 class TrainingInvitation(Base):

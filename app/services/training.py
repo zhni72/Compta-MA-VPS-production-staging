@@ -8,8 +8,8 @@ from app.core.config import settings
 from app.core.audit import log_action
 from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, is_platform_admin
 from app.db.seed import create_company, get_or_create_fiscal_year
-from app.models import Company, User, PlatformAdminAssignment, FiscalYear
-from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission
+from app.models import Company, User, PlatformAdminAssignment, FiscalYear, Entry
+from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission, TrainingSubmissionEntry
 from app.models.workspace import Organization
 
 
@@ -304,9 +304,15 @@ def visible_spaces(db, actor_id):
     return [s for s in spaces if _open(s) and effective_roles(db, actor_id, s.company_id)]
 
 
-def add_task(db, actor_id, space_id, title, instructions):
+def add_task(db, actor_id, space_id, title, instructions, work_type="text", fiscal_year=None):
     s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
-    t = TrainingTask(space_id=s.id, title=_text(title, 150), instructions=_text(instructions, 8000), created_by=actor_id, created_at=now())
+    _require(work_type in ('text', 'entry'))
+    if work_type == 'entry':
+        _require(isinstance(fiscal_year, int) and db.scalar(select(FiscalYear.id).where(
+            FiscalYear.company_id == s.company_id, FiscalYear.year == fiscal_year)) is not None)
+    else:
+        fiscal_year = None
+    t = TrainingTask(work_type=work_type, fiscal_year=fiscal_year, space_id=s.id, title=_text(title, 150), instructions=_text(instructions, 8000), created_by=actor_id, created_at=now())
     db.add(t); db.flush()
     _audit(db, 'TRAINING_TASK_CREATED', s, actor_id, {'task_id': t.id})
     return t
@@ -318,21 +324,74 @@ def _task(db, s, task_id):
     return t
 
 
-def submit(db, actor_id, space_id, task_id, answer):
+def learner_case(db, space, learner_id):
+    """Never resolve a peer's company or the collective accounting dossier."""
+    participant(db, learner_id, space.id, 'learner')
+    case = space if space.kind == 'individual' else db.scalar(select(TrainingSpace).where(
+        TrainingSpace.parent_group_id == space.id, TrainingSpace.owner_id == learner_id))
+    _require(case is not None and case.kind == 'individual' and case.owner_id == learner_id)
+    participant(db, learner_id, case.id, 'learner')
+    return case
+
+
+def entry_query(case, task, learner_id):
+    return select(Entry).join(FiscalYear, FiscalYear.id == Entry.fiscal_year_id).where(
+        Entry.company_id == case.company_id, FiscalYear.company_id == case.company_id,
+        FiscalYear.year == task.fiscal_year, Entry.created_by == learner_id,
+        Entry.status == 'validated', Entry.validated_at.is_not(None))
+
+
+def eligible_entries(db, space, task, learner_id):
+    case = learner_case(db, space, learner_id)
+    return case, list(db.scalars(entry_query(case, task, learner_id).order_by(
+        Entry.entry_date.desc(), Entry.id.desc()).limit(200)))
+
+
+def submission_evidence(db, space, task, sub, viewer_id, viewer_kind):
+    # A parent trainer must ALSO hold effective read rights to the individual case.
+    participant(db, viewer_id, space.id, viewer_kind)
+    if viewer_kind == 'learner':
+        _require(sub.user_id == viewer_id)
+    if task.work_type != 'entry':
+        return []
+    case = learner_case(db, space, sub.user_id)
+    participant(db, viewer_id, case.id, viewer_kind)
+    ids = list(db.scalars(select(TrainingSubmissionEntry.entry_id).where(
+        TrainingSubmissionEntry.task_id == task.id, TrainingSubmissionEntry.user_id == sub.user_id)))
+    entries = list(db.scalars(entry_query(case, task, sub.user_id).where(Entry.id.in_(ids)).order_by(Entry.id)))
+    _require(bool(ids) and len(entries) == len(ids))
+    return entries
+
+
+def submit(db, actor_id, space_id, task_id, answer, entry_ids=()):
     s, _ = participant(db, actor_id, space_id, 'learner', lock=True)
-    _task(db, s, task_id)
+    task = _task(db, s, task_id)
     _require(db.get(TrainingSubmission, (task_id, actor_id)) is None)
+    ids = tuple(entry_ids)
+    _require(len(ids) <= 20 and len(set(ids)) == len(ids))
+    if task.work_type == 'entry':
+        _require(bool(ids))
+        case = learner_case(db, s, actor_id)
+        found = set(db.scalars(entry_query(case, task, actor_id).with_only_columns(Entry.id).where(Entry.id.in_(ids))))
+        _require(found == set(ids))
+    else:
+        _require(not ids)
     sub = TrainingSubmission(task_id=task_id, user_id=actor_id, answer=_text(answer, 12000), submitted_at=now())
     db.add(sub); db.flush()
-    _audit(db, 'TRAINING_TASK_SUBMITTED', s, actor_id, {'task_id': task_id})
+    for entry_id in ids:
+        db.add(TrainingSubmissionEntry(task_id=task_id, user_id=actor_id, entry_id=entry_id))
+    db.flush()
+    _audit(db, 'TRAINING_TASK_SUBMITTED', s, actor_id, {'task_id': task_id, 'entry_ids': list(ids)})
     return sub
 
 
 def review(db, actor_id, space_id, task_id, user_id, score, feedback):
     s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
-    _task(db, s, task_id)
+    task = _task(db, s, task_id)
     sub = db.get(TrainingSubmission, (task_id, user_id), populate_existing=True)
     _require(sub is not None and sub.reviewed_at is None and isinstance(score, int) and 0 <= score <= 20)
+    if task.work_type == 'entry':
+        submission_evidence(db, s, task, sub, actor_id, 'trainer')
     sub.score = score; sub.feedback = _text(feedback, 8000); sub.reviewed_by = actor_id; sub.reviewed_at = now()
     db.flush()
     _audit(db, 'TRAINING_TASK_REVIEWED', s, actor_id, {'task_id': task_id, 'user_id': user_id})

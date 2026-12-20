@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 from app.core.workspace_policy import is_platform_admin
 from app.db.session import get_db
 from app.models import User, AccountRequest, UserSession, UserTotp, FiscalYear
-from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant
+from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant, TrainingSpace
 from app.services import training as tr
-from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE
+from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE, COMPANY_COOKIE
+from app.web.read_period import COOKIE as READ_PERIOD_COOKIE, preference_cookie
 from app.core.security import decode_token
 from datetime import timedelta
 import logging
@@ -255,17 +256,59 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
         if s.kind=='group':
             learners=[(uid,name) for uid,name in db.execute(select(User.id,User.full_name).join(TrainingMember,TrainingMember.user_id==User.id).where(TrainingMember.space_id==s.id,TrainingMember.kind=='learner',TrainingMember.revoked.is_(False))).all()
                       if tr.effective_roles(db,uid,s.company_id)]
-    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions))
+    years = list(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id == s.company_id).order_by(FiscalYear.year)))
+    if m.kind == 'trainer' and s.kind == 'individual':
+        owner = db.get(User, s.owner_id)
+        if owner:
+            learners = [(owner.id, owner.full_name)] if tr.effective_roles(db, owner.id, s.company_id) else []
+    participants = dict(learners)
+    participants.update(names)
+    task_map = {t.id: t for t in tasks}
+    evidence = {}
+    available = {}
+    for sub in submissions:
+        try:
+            evidence[(sub.task_id, sub.user_id)] = tr.submission_evidence(db, s, task_map[sub.task_id], sub, user.id, m.kind)
+        except tr.TrainingDenied:
+            evidence[(sub.task_id, sub.user_id)] = None
+    if m.kind == 'learner':
+        for t in tasks:
+            if t.work_type == 'entry' and t.id not in by_task:
+                try:
+                    available[t.id] = tr.eligible_entries(db, s, t, user.id)
+                except tr.TrainingDenied:
+                    available[t.id] = None
+    learner_cases = {}
+    if m.kind == 'trainer' and s.kind == 'group':
+        learner_cases = {owner: cid for owner, cid in db.execute(select(TrainingSpace.owner_id, TrainingSpace.id).where(TrainingSpace.parent_group_id == s.id))}
+    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions))
 
 
 @router.post('/formation/{space_id}/devoirs')
-def task(space_id:int,title:str=Form(...),instructions:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.add_task(db,user.id,space_id,title,instructions),f'/formation/{space_id}','Devoir publié.')
+def task(space_id:int,title:str=Form(...),instructions:str=Form(...),work_type:str=Form("text"),fiscal_year:int|None=Form(None),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    return _mutate(db,lambda:tr.add_task(db,user.id,space_id,title,instructions,work_type,fiscal_year),f'/formation/{space_id}','Devoir publié.')
+
+
+@router.post('/formation/{space_id}/devoirs/{task_id}/travailler')
+def work(space_id:int,task_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    try:
+        space, _ = tr.participant(db, user.id, space_id, 'learner')
+        task = tr._task(db, space, task_id)
+        tr._require(task.work_type == 'entry')
+        from app.models.training import TrainingSubmission
+        tr._require(db.get(TrainingSubmission, (task_id, user.id)) is None)
+        case = tr.learner_case(db, space, user.id)
+    except tr.TrainingDenied as exc:
+        raise NotAuthorized() from exc
+    response = RedirectResponse(f'/ecritures?date_from={task.fiscal_year}-01-01&date_to={task.fiscal_year}-12-31', status_code=303)
+    response.set_cookie(COMPANY_COOKIE, str(case.company_id), httponly=True, samesite="lax", secure=not tr.settings.debug)
+    response.set_cookie(READ_PERIOD_COOKIE, preference_cookie(request, case.company_id, task.fiscal_year), httponly=True, samesite="lax", secure=not tr.settings.debug)
+    return response
 
 
 @router.post('/formation/{space_id}/devoirs/{task_id}/remise')
-def submit(space_id:int,task_id:int,answer:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    return _mutate(db,lambda:tr.submit(db,user.id,space_id,task_id,answer),f'/formation/{space_id}','Devoir remis.')
+def submit(space_id:int,task_id:int,answer:str=Form(...),entry_ids:list[int]=Form(default=[]),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    return _mutate(db,lambda:tr.submit(db,user.id,space_id,task_id,answer,entry_ids),f'/formation/{space_id}','Devoir remis.')
 
 
 @router.post('/formation/{space_id}/devoirs/{task_id}/remises/{target_id}/evaluation')
