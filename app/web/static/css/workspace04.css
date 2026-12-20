@@ -113,3 +113,35 @@ summary{cursor:pointer;color:var(--navy);font-weight:650;min-height:30px;padding
 .tp-training .tp-entry span { min-width:0; overflow-wrap:anywhere; }
 .tp-training .tp-entry small { display:block; color:#475569; }
 @media(max-width:600px) { .tp-training .tp-nav a { flex:1 1 42%; text-align:center; } .tp-training .tp-proof { padding:8px; } }
+
+/* LAC-DEMO-FINAL-04 — confirmation IAM v1.0 & annuaire premium (portée limitée).
+   Indicateur +/− purement décoratif (CSS) : le texte du <summary> est inchangé,
+   la navigation clavier et les libellés accessibles restent identiques. */
+.ws-fold > summary::after { content:"+"; margin-inline-start:8px; font-weight:800; color:var(--primary-dark); }
+.ws-fold[open] > summary::after { content:"−"; }
+.ws-filter-row { display:flex; flex-wrap:wrap; gap:10px 20px; align-items:flex-end; }
+.ws-filter-row > div { min-width:0; }
+.ws-filter select { margin:6px 0 0; width:min(100%, 320px); }
+.ws-confirm-card { margin-bottom:16px; }
+.ws-confirm-card.ws-confirm-active { border-left:3px solid var(--primary); }
+.ws-confirm-card .body > .field-help:last-child { margin-top:10px; }
+.ws-fiche { display:grid; grid-template-columns:minmax(0,150px) minmax(0,1fr); gap:6px 14px; margin:10px 0; }
+.ws-fiche dt { font-size:12px; font-weight:650; color:var(--text-muted); }
+.ws-fiche dd { margin:0; overflow-wrap:anywhere; }
+@media (max-width:600px) { .ws-fiche { grid-template-columns:minmax(0,1fr); gap:2px; } .ws-fiche dd { margin-bottom:6px; } }
+
+
+/* FINAL-04-R1: disclosure affordance, without altering the menu state machine. */
+.sidebar button.group-title { min-height:44px; font-size:12px; gap:8px; }
+.sidebar button.group-title .caret { font-size:0; transform:none; min-width:22px; text-align:center; }
+.sidebar button.group-title[aria-expanded="false"] .caret { transform:none; }
+.sidebar button.group-title .caret::after { content:"+"; font-size:20px; line-height:1; font-weight:600; }
+.sidebar button.group-title[aria-expanded="true"] .caret::after { content:"−"; }
+.content details:not(.personal-menu) > summary { position:relative; list-style:none; padding-inline-end:30px; min-height:40px; overflow-wrap:anywhere; }
+.content details:not(.personal-menu) > summary::-webkit-details-marker { display:none; }
+.content details:not(.personal-menu) > summary::after { content:"+"; position:absolute; inset-inline-end:6px; color:var(--primary-dark); font-size:18px; line-height:1.3; font-weight:650; }
+.content details[open]:not(.personal-menu) > summary::after { content:"−"; }
+.tp-proof-table th:not(:first-child), .tp-proof-table td:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.tp-proof-table tfoot { font-weight:700; border-top:1px solid var(--border); }
+[data-privilege-proof][hidden] { display:none!important; }
+@media (pointer:coarse) { .content details > summary { min-height:44px; } }

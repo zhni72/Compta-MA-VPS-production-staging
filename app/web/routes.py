@@ -1807,6 +1807,17 @@ def page_utilisateurs(
             select(UserTotp.user_id).where(UserTotp.enabled.is_(True))
         ).all()
     }
+    from app.web import confirmation
+
+    etats = [identity_display(db, u)["state"] for u in utilisateurs]
+    compte_etats = {etat: etats.count(etat) for etat in set(etats)}
+    acteur_totp = db.get(UserTotp, user.id, populate_existing=True)
+    confirmation_possible = bool(acteur_totp is not None and acteur_totp.enabled)
+    confirmation_until = confirmation.active_until(request, db, user, "comptes")
+    confirmation_ttl = confirmation.TTL_SECONDS // 60
+    from app.services.sessions import is_privileged
+    ordinary_deadline_ids = {u.id for u in utilisateurs if settings.is_demo and not is_privileged(u)}
+    confirmation_policy = {key: confirmation.policy(key) for key in confirmation.POLICY}
     return render(
         request,
         "parametres_utilisateurs.html",
@@ -1822,7 +1833,51 @@ def page_utilisateurs(
         workspace_platform_users={u.id for u in utilisateurs if is_platform_admin(db, u.id)},
         mfa_actifs=mfa_actifs,
         statuts=COMPTE_STATUT_LABELS,
+        compte_etats=compte_etats,
+        confirmation_until=confirmation_until,
+        confirmation_possible=confirmation_possible,
+        confirmation_ttl=confirmation_ttl,
+        confirmation_policy=confirmation_policy,
+        ordinary_deadline_ids=ordinary_deadline_ids,
+        demo_iam_strict=settings.is_demo,
     )
+
+
+@router.post("/parametres/confirmation", dependencies=[Depends(exiger_action("admin"))])
+def confirmer_session_admin(
+    request: Request,
+    reconfirm_password: str = Form(""),
+    reconfirm_code: str = Form(""),
+    user: User = Depends(get_web_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """LAC-DEMO-FINAL-04 : ouvre une confirmation de session ADMIN de 5 minutes.
+
+    La confirmation est un cookie signé lié au ``jti`` de la session, à
+    l'identité et au périmètre « comptes ». Elle n'est jamais prolongée : une
+    demande alors qu'un ticket est actif renvoie simplement l'échéance en cours.
+    """
+    from app.web import confirmation
+
+    if not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    if confirmation.active_until(request, db, user, "comptes") is not None:
+        return redirect_to(
+            "/parametres/utilisateurs",
+            "Confirmation de session déjà active : elle n’est pas prolongeable.",
+            "info",
+        )
+    confirmation.require_confirmation(
+        db, request, user, "compte.confirmation_session", reconfirm_password, reconfirm_code
+    )
+    db.commit()  # le code TOTP est consommé avant de délivrer le ticket
+    response = redirect_to(
+        "/parametres/utilisateurs",
+        f"Confirmation de session active pour {confirmation.TTL_SECONDS // 60} minutes.",
+        "info",
+    )
+    confirmation.issue(response, request, db, user, "comptes")
+    return response
 
 
 @router.post("/parametres/utilisateurs", dependencies=[Depends(exiger_action("admin"))])
@@ -1833,6 +1888,7 @@ def creer_compte_utilisateur(
     password: str = Form(...),
     roles: list[str] = Form(default=[]),
     reauth_password: str = Form(""),
+    reauth_code: str = Form(""),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_web_company),
     db: Session = Depends(get_db),
@@ -1840,15 +1896,21 @@ def creer_compte_utilisateur(
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     roles_choisis = tuple(roles) or ("COMPTABLE",)
-    # Attribution ADMIN : ré-authentification exigée (opération sensible).
-    if "ADMIN" in roles_choisis and not verify_password(
-        reauth_password or "", user.password_hash
-    ):
-        return redirect_to(
-            "/parametres/utilisateurs",
-            "Attribution ADMIN refusée : confirmez avec votre mot de passe.",
-            "error",
-        )
+    # Attribution ADMIN : politique centralisée (niveau « confirm », mot de passe
+    # de l'administrateur ou confirmation de session « comptes » encore valide).
+    if "ADMIN" in roles_choisis or (settings.is_demo and "EXPERT_COMPTABLE" in roles_choisis):
+        from app.web import confirmation
+        from app.web.deps import WorkspaceConfirmationRequired
+
+        try:
+            confirmation.require_confirmation(
+                db, request, user, "compte.creer_admin", reauth_password, reauth_code
+            )
+        except WorkspaceConfirmationRequired as exc:
+            return redirect_to("/parametres/utilisateurs", str(exc), "error")
+        # Consume the fresh TOTP before attempting the downstream account create.
+        if settings.is_demo:
+            db.commit()
     # Politique NIST (LAC-IAM-01) : 15 minimum, sans composition imposée.
     from app.core.password_policy import validate_new_password
 
@@ -1913,11 +1975,41 @@ def _notifier_changement(db: Session, cible: User, detail: str) -> None:
                 body_html=html, kind="sensible")
 
 
-def _confirmer_cycle_compte(db, user, password, code):
-    from app.web.workspaces import _confirm_professional
-    _confirm_professional(db, user, password, code)
+def _confirmer_cycle_compte(db, request, user, password, code, action):
+    """LAC-DEMO-FINAL-04 : applique la politique IAM centralisée.
+
+    ``action`` est une clé de ``app.web.confirmation.POLICY``. Un ticket de
+    confirmation de session (5 min, lié au jti, périmètre « comptes ») évite la
+    ressaisie pour les actions de niveau « confirmation » ; les actions de
+    niveau « renforcé » exigent toujours une preuve fraîche.
+    """
+    from app.web import confirmation
+
+    confirmation.require_confirmation(db, request, user, action, password, code)
     # The existing proof consumes a TOTP; commit it before acquiring target lock.
     db.commit()
+
+
+def _cible_echeance_confirmee(db, request, user, user_id, password, code, action):
+    """DEMO: ordinary deadline changes need only the verified session.
+    Hold the target row lock until the existing mutation commits; never grant
+    this shortcut to privileged or inactive identities.
+    """
+    from app.web import confirmation
+    from app.services.sessions import is_privileged
+    from app.services.identity_display import account_state
+    from app.models.workspace import PlatformAdminAssignment
+    if settings.is_demo:
+        cible = _cible_compte(db, user_id, user)
+        if isinstance(cible, RedirectResponse):
+            return cible
+        if (account_state(cible) == "actif" and not is_privileged(cible)
+                and db.get(PlatformAdminAssignment, cible.id) is None):
+            confirmation.require_confirmation(db, request, user, "compte.echeance_ordinaire")
+            return cible
+        db.rollback()  # preserve lock ordering of the existing fresh-proof path
+    _confirmer_cycle_compte(db, request, user, password, code, action)
+    return _cible_compte(db, user_id, user)
 
 
 def _refus_cycle(db, message):
@@ -1939,7 +2031,7 @@ def suspendre_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    _confirmer_cycle_compte(db, request, user, reauth_password, reauth_code, "compte.suspendre")
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
@@ -1972,7 +2064,7 @@ def activer_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    _confirmer_cycle_compte(db, request, user, reauth_password, reauth_code, "compte.activer")
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
@@ -2005,7 +2097,7 @@ def expirer_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    _confirmer_cycle_compte(db, request, user, reauth_password, reauth_code, "compte.expirer")
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
@@ -2044,10 +2136,7 @@ def prolonger_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
-    if not is_platform_admin(db, user.id):
-        raise NotAuthorized()
-    cible = _cible_compte(db, user_id, user)
+    cible = _cible_echeance_confirmee(db, request, user, user_id, reauth_password, reauth_code, "compte.prolonger")
     if isinstance(cible, RedirectResponse):
         return cible
     from app.models.workspace import PlatformAdminAssignment
@@ -2074,10 +2163,9 @@ def definir_echeance(request: Request, user_id: int, echeance: date = Form(...),
     from datetime import datetime, timezone, time
     from app.services.identity_display import account_state
     from app.core.audit import log_action
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    cible = _cible_compte(db, user_id, user)
+    cible = _cible_echeance_confirmee(db, request, user, user_id, reauth_password, reauth_code, "compte.echeance")
     if isinstance(cible, RedirectResponse):
         return cible
     from app.models.workspace import PlatformAdminAssignment
@@ -2099,7 +2187,8 @@ def consulter_sessions_compte(request: Request, user_id: int, user: User = Depen
     cible = _cible_compte(db, user_id, user, lock=False)
     if isinstance(cible, RedirectResponse):
         return cible
-    return render(request, 'admin_sessions_compte.html', user=user, title='Sessions du compte', active='utilisateurs', cible=cible, sessions=list_active_sessions(db, cible.id))
+    from app.web import confirmation
+    return render(request, 'admin_sessions_compte.html', user=user, title='Sessions du compte', active='utilisateurs', cible=cible, sessions=list_active_sessions(db, cible.id), confirmation_until=confirmation.active_until(request, db, user))
 
 
 @router.post("/parametres/utilisateurs/{user_id}/revoquer-sessions", dependencies=[Depends(exiger_action("admin"))])
@@ -2115,7 +2204,7 @@ def revoquer_sessions_compte(
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    _confirmer_cycle_compte(db, user, reauth_password, reauth_code)
+    _confirmer_cycle_compte(db, request, user, reauth_password, reauth_code, "compte.revoquer_sessions")
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
     cible = _cible_compte(db, user_id, user)
@@ -2166,12 +2255,11 @@ def reinitialiser_mfa_compte(
         MfaRecoveryError,
         issue_authorization,
         valider_motif,
-        verify_actor_totp,
     )
 
     if not is_platform_admin(db, user.id):
         raise NotAuthorized()
-    if not verify_password(reauth_password or "", user.password_hash):
+    if not settings.is_demo and not verify_password(reauth_password or "", user.password_hash):
         logger.warning(
             "mfa.reset_admin ré-auth refusée admin_id=%s cible=%s",
             user.id, user_id,
@@ -2191,14 +2279,20 @@ def reinitialiser_mfa_compte(
         motif_ok = valider_motif(motif)
     except MfaRecoveryError as exc:
         return redirect_to("/parametres/utilisateurs", str(exc), "error")
-    if not verify_actor_totp(db, user, reauth_code):
-        db.rollback()
-        logger.warning("mfa.reset_admin code TOTP invalide admin_id=%s", user.id)
-        return redirect_to(
-            "/parametres/utilisateurs",
-            "Code de vérification invalide : réinitialisation refusée.",
-            "error",
+    # Preuve fraîche exigée à chaque réinitialisation (niveau « renforcé » :
+    # aucun ticket de session accepté). L'acteur sans second facteur actif reste
+    # couvert par son mot de passe re-fourni (dégradation documentée).
+    from app.web import confirmation
+    from app.web.deps import WorkspaceConfirmationRequired
+
+    try:
+        confirmation.require_confirmation(
+            db, request, user, "compte.reinitialiser_mfa", reauth_password, reauth_code
         )
+    except WorkspaceConfirmationRequired as exc:
+        db.rollback()
+        logger.warning("mfa.reset_admin preuve refusée admin_id=%s", user.id)
+        return redirect_to("/parametres/utilisateurs", str(exc), "error")
     cible = db.get(User, user_id)
     if cible is None:
         return redirect_to("/parametres/utilisateurs", "Compte introuvable.", "error")

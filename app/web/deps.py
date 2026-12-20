@@ -166,12 +166,20 @@ class MustEnroll(Exception):
 MFA_PENDING_COOKIE = "compta_mfa_pending"
 MFA_PENDING_MAX_AGE = 5 * 60  # 5 minutes (jeton d'attente MFA)
 
+# LAC-DEMO-FINAL-04 : confirmation de session signée (5 min max, liée au jti).
+# Nom déclaré ici pour que la déconnexion et la connexion puissent l'effacer
+# sans importer `app.web.confirmation` (qui dépend de ce module).
+CONFIRMATION_COOKIE = "compta_confirmation"
+
 
 def login_user(response: HTMLResponse, token: str) -> None:
     """Ouvre la session web (cookie HttpOnly, SameSite=Lax).
 
     LAC-IAM-01 : le jeton provient d'une session adossée (`create_session`).
+    LAC-DEMO-FINAL-04 : une confirmation de session ne survit pas à une
+    nouvelle connexion (donc jamais à un changement de compte).
     """
+    response.delete_cookie(CONFIRMATION_COOKIE)
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -206,6 +214,7 @@ def logout_user(response: HTMLResponse, db: Session, token: str | None = None) -
             revoke_session(db, str(payload["jti"]), "logout")
     response.delete_cookie(SESSION_COOKIE)
     response.delete_cookie(COMPANY_COOKIE)
+    response.delete_cookie(CONFIRMATION_COOKIE)
     from app.web.read_period import COOKIE as READ_PERIOD_COOKIE
     response.delete_cookie(READ_PERIOD_COOKIE)
 

@@ -32,12 +32,14 @@ def _reauth(db, user, password, code):
 
 
 def _confirm_professional(db,user,password,code):
-    if not password or not code:
-        raise WorkspaceConfirmationRequired('Confirmez votre identité avec votre mot de passe et un code TOTP pour cette opération sensible.')
-    try:
-        _reauth(db,user,password,code)
-    except NotAuthorized as exc:
-        raise WorkspaceConfirmationRequired('Confirmation refusée : vérifiez votre mot de passe et utilisez un nouveau code TOTP. Réessayez ultérieurement si le nombre de tentatives est dépassé.') from exc
+    """LAC-DEMO-FINAL-04 : délègue à la politique IAM centralisée.
+
+    Les opérations d'espace sont de niveau « renforcé » : preuve fraîche
+    (mot de passe + code TOTP) à chaque fois, aucun ticket de session accepté.
+    Les messages de refus restent ceux de la politique (`confirmation.py`).
+    """
+    from app.web import confirmation
+    confirmation.require_confirmation(db, None, user, 'espace.operation_sensible', password, code)
 
 
 def _mfa(db, request, user):

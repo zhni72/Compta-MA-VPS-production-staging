@@ -15,38 +15,69 @@
   </div>
 </div>
 
+<div class="grid cols-4 ws-kpi-grid" aria-label="Synthèse des comptes">
+  <div class="kpi"><div class="label">Comptes</div><div class="value">{{ utilisateurs|length }}</div><div class="hint">Annuaire complet</div></div>
+  <div class="kpi"><div class="label">Actifs</div><div class="value">{{ compte_etats.get('actif', 0) }}</div><div class="hint">Accès opérationnel</div></div>
+  <div class="kpi{% if compte_etats.get('suspendu', 0) %} negative{% endif %}"><div class="label">Suspendus</div><div class="value">{{ compte_etats.get('suspendu', 0) }}</div><div class="hint">Sessions fermées</div></div>
+  <div class="kpi"><div class="label">MFA enrôlée</div><div class="value">{{ mfa_actifs|length }}</div><div class="hint">Second facteur actif</div></div>
+</div>
+
+{% if can_web_action(user, "admin") %}
+<div class="card ws-confirm-card{% if confirmation_until %} ws-confirm-active{% endif %}">
+  <header><span>Confirmation des opérations sensibles</span></header>
+  <div class="body">
+    {% if confirmation_until %}
+      <p class="alert alert-info" role="status">Confirmation active jusqu’à <strong>{{ confirmation_until.strftime('%d/%m/%Y %H:%M:%S') }} UTC</strong>. Les opérations de niveau « confirmation » (suspension, réactivation, expiration, échéance, révocation des sessions) s’exécutent sans ressaisie jusqu’à cette échéance. Elle n’est pas prolongeable et la réinitialisation MFA exige toujours une preuve fraîche.</p>
+    {% elif confirmation_possible %}
+      <p class="field-help">Confirmez une fois pour ouvrir une fenêtre de {{ confirmation_ttl }} minutes liée à cette session. Sans confirmation, chaque opération sensible redemande votre mot de passe et un nouveau code TOTP.</p>
+      <form method="post" action="/parametres/confirmation" class="form-grid cols-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Votre mot de passe <input name="reconfirm_password" type="password" autocomplete="current-password" required></label>
+        <label>Nouveau code TOTP <input name="reconfirm_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+        <div class="actions"><button type="submit" class="btn btn-primary">Ouvrir la confirmation ({{ confirmation_ttl }} min)</button></div>
+      </form>
+    {% else %}
+      <p class="alert alert-warning">Votre propre second facteur n’est pas enrôlé : la confirmation de session administrateur reste indisponible.</p>
+    {% endif %}
+    <p class="field-help">Niveau renforcé — preuve fraîche à chaque opération : réinitialisation MFA, habilitations privilégiées d’espace, archivage, accès formateur. Aucun mot de passe, code TOTP ou jeton de secours n’est journalisé.</p>
+  </div>
+</div>
+{% endif %}
+
 {% macro proof(prefix, motif=false) %}
 <label>Votre mot de passe <input name="reauth_password" type="password" autocomplete="current-password" required></label>
 <label>Nouveau code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
 {% if motif %}<label>Motif (10 caractères minimum) <input name="motif" required minlength="10" maxlength="200"></label>{% endif %}
 {% endmacro %}
 {% macro cycle(u, endpoint, label, css='btn') %}
-<details><summary>{{ label }}</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/{{ endpoint }}">
+<details class="ws-fold"><summary>{{ label }}</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/{{ endpoint }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 {% if endpoint=='prolonger' %}<label>Durée (jours) <input type="number" name="jours" min="1" max="365" value="30" required></label>{% endif %}
 {% if endpoint=='echeance' %}<label>Dernier jour d’accès (UTC) <input type="date" name="echeance" required></label>{% endif %}
-{{ proof(endpoint) }}<button type="submit" class="{{ css }}">Confirmer : {{ label }}</button></form></details>
+{% if endpoint in ('prolonger','echeance') and u.id in ordinary_deadline_ids %}<p class="field-help">Confirmez la nouvelle échéance.</p>{% elif confirmation_until %}<p class="field-help" role="status">Confirmation de session active jusqu’à {{ confirmation_until.strftime('%d/%m/%Y %H:%M:%S') }} UTC — aucune ressaisie nécessaire pour cette opération.</p>{% else %}{{ proof(endpoint) }}{% endif %}<button type="submit" class="{{ css }}">Confirmer : {{ label }}</button></form></details>
 {% endmacro %}
-<div class="ws-filter"><label for="user-search">Rechercher une identité</label><input id="user-search" type="search" data-filter="iam-user" placeholder="Nom, adresse e-mail, fonction ou statut"><p class="ws-filter-result" data-filter-result="iam-user" role="status"></p></div>
+<div class="ws-filter"><div class="ws-filter-row"><div><label for="user-search">Rechercher une identité</label><input id="user-search" type="search" data-filter="iam-user" placeholder="Nom, adresse e-mail, fonction ou statut"></div><div><label for="user-state">État du compte</label><select id="user-state" data-filter-state="iam-user"><option value="">Tous les états</option><option value="actif">Actif</option><option value="suspendu">Suspendu</option><option value="expire">Expiré</option><option value="inactif">Inactif</option><option value="non_verifie">E-mail non vérifié</option></select></div></div><p class="ws-filter-result" data-filter-result="iam-user" role="status"></p></div>
 <div class="card"><header><span>Comptes existants — fonctions et accès effectifs</span></header><div class="body tight table-wrap">
 <table class="data"><thead><tr><th>Identité</th><th>Fonctions et habilitations</th><th>Statut du compte</th><th>Sécurité</th><th>Échéance UTC</th><th>Gestion</th></tr></thead><tbody>
-{% for u in utilisateurs %}{% set v=identity_views[u.id] %}<tr class="iam-user" data-filter-text="{{ u.full_name }} {{ u.email }} {{ v.label }} {{ v.state_label }}">
+{% for u in utilisateurs %}{% set v=identity_views[u.id] %}<tr class="iam-user" data-filter-state="{{ v.state }}" data-filter-text="{{ u.full_name }} {{ u.email }} {{ v.label }} {{ v.state_label }} {{ v.functions|join(' ') }} {{ v.roles|join(' ') }} {{ 'MFA enrôlée' if u.id in mfa_actifs else 'MFA non enrôlée' }}">
 <td><strong>{{ u.full_name }}</strong><br>{{ u.email }}<br><span class="field-help">ID {{ u.id }}</span></td>
 <td>{{ v.functions|join(' · ') or ('Utilisateur comptable' if v.roles else v.label) }}{% if v.roles %}<br><span class="field-help">{{ v.roles|join(' · ') }}</span>{% endif %}</td>
 <td>{{ v.state_label }}</td><td>MFA : {{ 'Enrôlée' if u.id in mfa_actifs else 'Non enrôlée' }}<br>E-mail : {{ 'Vérifié' if u.email_verified_at else 'Non vérifié' }}</td>
 <td class="date-cell">{{ u.expires_at.strftime('%d/%m/%Y %H:%M') if u.expires_at else 'Sans échéance' }}</td>
 <td>{% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) and can_web_action(user,'admin') %}
 <a class="btn btn-small" href="/parametres/utilisateurs/{{ u.id }}/sessions">Consulter les sessions</a>
-<details><summary>Gérer le compte</summary>
+<details class="ws-fold"><summary>Fiche du compte</summary><dl class="ws-fiche"><dt>Identité</dt><dd>{{ u.full_name }} — {{ u.email }} (ID {{ u.id }})</dd><dt>Statut</dt><dd>{{ v.state_label }}</dd><dt>Fonctions</dt><dd>{{ v.functions|join(' · ') or '—' }}</dd><dt>Rôles effectifs</dt><dd>{{ v.roles|join(' · ') or '—' }}</dd><dt>Second facteur</dt><dd>{{ 'MFA enrôlée' if u.id in mfa_actifs else 'MFA non enrôlée' }}</dd><dt>E-mail</dt><dd>{{ 'Vérifié' if u.email_verified_at else 'Non vérifié' }}</dd><dt>Échéance (UTC)</dt><dd>{{ u.expires_at.strftime('%d/%m/%Y %H:%M') if u.expires_at else 'Sans échéance' }}</dd></dl></details>
+<details class="ws-fold"><summary>Gérer le compte</summary>
 {% if v.state=='actif' %}{{ cycle(u,'suspendre','Suspendre le compte','btn btn-danger') }}{% if u.id not in platform_identity_ids %}{{ cycle(u,'expirer','Expirer le compte','btn btn-danger') }}{% if u.expires_at %}{{ cycle(u,'prolonger','Prolonger l’échéance') }}{% endif %}{{ cycle(u,'echeance','Définir une échéance') }}{% endif %}
 {% elif v.state=='suspendu' and u.is_active %}{{ cycle(u,'activer','Réactiver le compte') }}{% else %}<p>Compte non éligible à une réactivation ordinaire. Contacter l’assistance.</p>{% endif %}
 {{ cycle(u,'revoquer-sessions','Révoquer toutes les sessions','btn btn-danger') }}
-<details><summary>Réinitialiser la MFA</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Révoque le second facteur et les sessions, puis délivre une autorisation de ré-enrôlement à usage unique.</p>{{ proof('mfa',true) }}<button type="submit" class="btn btn-danger">Confirmer la réinitialisation MFA</button></form></details>
+<details class="ws-fold"><summary>Réinitialiser la MFA</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Révoque le second facteur et les sessions, puis délivre une autorisation de ré-enrôlement à usage unique.</p>{{ proof('mfa',true) }}<button type="submit" class="btn btn-danger">Confirmer la réinitialisation MFA</button></form></details>
 </details>{% else %}<span class="field-help">{{ 'Votre compte' if u.id==user.id else 'Compte protégé' }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>
 
 <div class="grid cols-2">
   <div class="card">
     <header><span>Créer un utilisateur</span></header>
+    <p class="field-help">Privilégiez les <a href="/parametres/espaces">invitations professionnelles</a> ou <a href="/formation">pédagogiques</a>. Pour un mot de passe oublié, utilisez la <a href="/mot-de-passe-oublie">récupération sécurisée</a>.</p>
     {% if company and can_web_action(user, "admin") %}<form method="post" action="/parametres/utilisateurs">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="body">
@@ -67,10 +98,11 @@
                  autocomplete="new-password">
           <div class="field-help">Hachage Argon2id : aucun mot de passe n'est stocké en clair.</div>
         </div>
-        <div style="margin-top:12px">
-          <label for="reauth_password">Votre mot de passe (obligatoire pour attribuer ADMIN)</label>
+        <div style="margin-top:12px" {% if demo_iam_strict %}data-privilege-proof{% endif %}>
+          <label for="reauth_password">Votre mot de passe (attribution d’un rôle privilégié)</label>
           <input type="password" id="reauth_password" name="reauth_password"
-                 autocomplete="current-password" placeholder="Confirmation pour ADMIN">
+                 autocomplete="current-password" placeholder="Confirmation renforcée">
+          {% if demo_iam_strict %}<label>Nouveau code TOTP <input name="reauth_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>{% endif %}
         </div>
         <div style="margin-top:12px">
           <label>Rôles (RBAC)</label>

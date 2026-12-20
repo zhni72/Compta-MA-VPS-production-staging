@@ -15,9 +15,30 @@
   {% else %}<div class="tp-proof"><h4>Écritures associées ({{ entries|length }})</h4>
   {% for e in entries %}<details{% if loop.first %} open{% endif %}><summary>{{ e.entry_number }} · {{ e.entry_date.strftime('%d/%m/%Y') }} · {{ e.label }}</summary>
   <p>Pièce : {{ e.reference or '—' }} · Validée</p>
-  <div class="table-wrap"><table><thead><tr><th scope="col">Compte</th><th scope="col">Débit (DH)</th><th scope="col">Crédit (DH)</th></tr></thead><tbody>{% for line in e.lines %}<tr><td>{{ line.account_number }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td></tr>{% endfor %}</tbody><tfoot><tr><th scope="row">Total</th><td>{{ e.total_debit }}</td><td>{{ e.total_credit }}</td></tr></tfoot></table></div>
+  <div class="table-wrap"><table class="data tp-proof-table"><thead><tr><th scope="col">Compte</th><th scope="col">Débit (DH)</th><th scope="col">Crédit (DH)</th></tr></thead><tbody>{% for line in e.lines %}<tr><td>{{ line.account_number }}</td><td>{{ line.debit|amount }}</td><td>{{ line.credit|amount }}</td></tr>{% endfor %}</tbody><tfoot><tr><th scope="row">Total</th><td>{{ e.total_debit|amount }}</td><td>{{ e.total_credit|amount }}</td></tr></tfoot></table></div>
   </details>{% endfor %}</div>{% endif %}
 {% else %}<p class="tp-reference">Réponse libre — aucune preuve comptable structurée.</p>{% endif %}
+{% endmacro %}
+{% macro devoir(t) %}
+<article class="card ws-learner-task" id="task-{{ t.id }}">{{ task_ref(t) }}<h3>{{ t.title }}</h3><p class="ws-prose">{{ t.instructions }}</p>
+  {% for sub in submissions.get(t.id,[]) %}<p>{{ sub.answer }}</p>{{ proof(t,sub) }}{% if sub.reviewed_at %}<p><strong>Note : {{ sub.score }}/20</strong></p><p>{{ sub.feedback }}</p>{% else %}<p>Remis · En attente de correction</p>{% endif %}
+  {% else %}
+  {% if t.work_type == 'entry' %}
+    {% set work = available.get(t.id) %}
+    {% if work %}
+      <ol class="tp-steps"><li>Réalisez et validez l’écriture dans le dossier individuel : <strong>{{ work[0].name }}</strong> ({{ t.fiscal_year }}).</li><li>Revenez ici et actualisez la page. Sélectionnez les écritures réalisées.</li><li>Remettez votre travail au formateur.</li></ol>
+      <form method="post" action="/formation/{{ space.id }}/devoirs/{{ t.id }}/travailler" target="_blank" rel="noopener"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn btn-primary" type="submit">Ouvrir mes écritures (nouvel onglet)</button></form>
+      <p><a href="/formation/{{ space.id }}#task-{{ t.id }}">Revenir à mon devoir et actualiser les écritures disponibles</a></p>
+    {% else %}<p class="tp-warning">Dossier individuel indisponible. Contactez votre formateur.</p>{% endif %}
+  {% endif %}
+  {% if t.work_type == 'text' or (work and work[1]) %}
+  <form method="post" action="/formation/{{ space.id }}/devoirs/{{ t.id }}/remise"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if t.work_type == 'entry' %}<fieldset class="tp-entries"><legend>Écritures validées à associer (1 à 20)</legend>
+      {% for e in work[1] %}<label class="tp-entry"><input type="checkbox" name="entry_ids" value="{{ e.id }}"><span>{{ e.entry_number }} · {{ e.entry_date.strftime('%d/%m/%Y') }} · {{ e.label }}<small>{{ e.total_debit|money }} · {{ e.reference or 'Sans référence' }}</small></span></label>{% endfor %}
+    </fieldset><p class="tp-reference">Les 200 écritures validées les plus récentes de cet exercice sont proposées.</p>{% endif %}
+    <label>Réponse <textarea name="answer" maxlength="12000" required></textarea></label><button class="btn btn-primary" type="submit">Remettre le devoir</button>
+  </form>{% elif work %}<p>Aucune écriture validée disponible pour cet exercice.</p>{% endif %}{% endfor %}
+</article>
 {% endmacro %}
 {% block content %}
 <div class="tp-training">
@@ -41,7 +62,7 @@
 </div>
 {% if space.description or space.objectives %}<section class="card"><h2>Présentation et objectifs</h2><p>{{ space.description }}</p><p>{{ space.objectives }}</p></section>{% endif %}
 {% if member.kind == 'trainer' %}
-<nav class="tp-nav" aria-label="Navigation pédagogique"><a href="#evaluations">À corriger</a><a href="#devoirs">Devoirs et suivi</a><a href="#evaluations-terminees">Évaluations terminées</a>{% if space.kind=='group' %}<a href="#dossiers">Dossiers individuels</a>{% endif %}</nav>
+<nav class="tp-nav" aria-label="Navigation pédagogique"><a href="#evaluations">À corriger</a><a href="#nouveau-devoir">Nouveau devoir</a><a href="#devoirs">Devoirs et suivi</a><a href="#evaluations-terminees">Évaluations terminées</a>{% if space.kind=='group' %}<a href="#dossiers">Dossiers individuels</a>{% endif %}</nav>
 <div class="card tp-filter"><label for="tp-search">Rechercher un stagiaire, un devoir, un exercice ou un statut</label><input id="tp-search" type="search" data-filter="tp-result" placeholder="Nom, DEV-…, 2026, remis…"><p data-filter-result="tp-result" role="status"></p></div>
 <section class="card" id="evaluations"><div class="ws-section-heading"><h2>Corrections à effectuer</h2><span class="ws-tag ws-tag-attention">{{ total_submissions - reviewed }} en attente</span></div>
   {% if total_submissions == reviewed %}<p>Aucune remise en attente de correction.</p>{% endif %}
@@ -50,46 +71,33 @@
   {% endfor %}{% endfor %}
 </section>
 <section class="card" id="devoirs"><h2>Devoirs publiés et suivi par stagiaire</h2>
-  {% for t in tasks %}<details class="org-details"><summary>{{ t.title }} — {{ submissions.get(t.id, [])|length }} remise(s)</summary>{{ task_ref(t) }}<p>{{ t.instructions }}</p>
+  <details class="ws-fold" id="nouveau-devoir"><summary>Nouveau devoir</summary><form method="post" action="/formation/{{ space.id }}/devoirs">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Titre <input name="title" maxlength="150" required></label><label>Type de devoir <select name="work_type"><option value="text">Réponse libre</option><option value="entry">Écriture comptable avec preuve</option></select></label><label>Exercice (pour un devoir comptable) <select name="fiscal_year"><option value="">— Choisir —</option>{% for year in years %}<option value="{{ year }}">{{ year }}</option>{% endfor %}</select></label><label>Consignes <textarea name="instructions" maxlength="8000" rows="5" required></textarea></label><button class="btn btn-primary" type="submit">Publier le devoir</button>
+  </form></details>
+  {% for t in tasks %}<details class="org-details ws-fold"><summary>{{ t.title }} — {{ submissions.get(t.id, [])|length }} remise(s)</summary>{{ task_ref(t) }}<p>{{ t.instructions }}</p>
   <div class="table-wrap"><table><thead><tr><th scope="col">Stagiaire</th><th scope="col">Statut</th><th scope="col">Résultat</th></tr></thead><tbody>
   {% for uid,name in participants.items() %}{% set ss=(submissions.get(t.id,[])|selectattr('user_id','equalto',uid)|list|first) %}{% if ss or uid in learners|map(attribute=0)|list %}
   <tr class="tp-result" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ name }} {{ uid }} {{ 'évalué' if ss and ss.reviewed_at else ('remis' if ss else 'à remettre') }}"><td>{{ name }} <span class="tp-reference">#{{ uid }}</span></td><td>{{ 'Évalué' if ss and ss.reviewed_at else ('Remis' if ss else 'À remettre') }}</td><td>{{ (ss.score|string ~ '/20') if ss and ss.reviewed_at else '—' }}</td></tr>
   {% endif %}{% else %}<tr><td colspan="3">Aucun stagiaire.</td></tr>{% endfor %}</tbody></table></div></details>{% else %}<p>Aucun devoir publié.</p>{% endfor %}
-  <details><summary>Créer un devoir</summary><form method="post" action="/formation/{{ space.id }}/devoirs">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Titre <input name="title" maxlength="150" required></label><label>Type de devoir <select name="work_type"><option value="text">Réponse libre</option><option value="entry">Écriture comptable avec preuve</option></select></label><label>Exercice (pour un devoir comptable) <select name="fiscal_year"><option value="">— Choisir —</option>{% for year in years %}<option value="{{ year }}">{{ year }}</option>{% endfor %}</select></label><label>Consignes <textarea name="instructions" maxlength="8000" rows="5" required></textarea></label><button class="btn" type="submit">Publier</button>
-  </form></details>
 </section>
 <section class="card" id="evaluations-terminees"><h2>Évaluations terminées</h2>
   {% if not reviewed %}<p>Aucune évaluation enregistrée.</p>{% endif %}
   {% for t in tasks %}{% for sub in submissions.get(t.id, []) if sub.reviewed_at %}
-  <details class="org-details tp-result" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ names.get(sub.user_id,'') }} {{ sub.user_id }} évalué"><summary>{{ t.title }} — {{ names.get(sub.user_id, 'Stagiaire') }} — {{ sub.score }}/20</summary>{{ task_ref(t) }}<p class="tp-reference">Stagiaire #{{ sub.user_id }}</p><p>{{ sub.answer }}</p>{{ proof(t,sub) }}<p><strong>Commentaire :</strong> {{ sub.feedback }}</p></details>
+  <details class="org-details tp-result ws-fold" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ names.get(sub.user_id,'') }} {{ sub.user_id }} évalué"><summary>{{ t.title }} — {{ names.get(sub.user_id, 'Stagiaire') }} — {{ sub.score }}/20</summary>{{ task_ref(t) }}<p class="tp-reference">Stagiaire #{{ sub.user_id }}</p><p>{{ sub.answer }}</p>{{ proof(t,sub) }}<p><strong>Commentaire :</strong> {{ sub.feedback }}</p></details>
   {% endfor %}{% endfor %}
 </section>
-{% if space.kind=='group' %}<section class="card" id="dossiers"><details><summary>Distribuer un dossier individuel</summary>
+{% if space.kind=='group' %}<section class="card" id="dossiers"><details class="ws-fold"><summary>Distribuer un dossier individuel</summary>
   {% set remaining = learners|rejectattr('0','in',learner_cases)|list %}{% if remaining %}<form method="post" action="/formation/{{ space.id }}/dossiers-individuels"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Stagiaire <select name="learner_id" required>{% for uid,name in remaining %}<option value="{{ uid }}">{{ name }}</option>{% endfor %}</select></label><label>Nom du dossier fictif <input name="name" maxlength="150" required></label><button class="btn" type="submit">Créer le dossier individuel</button></form>{% else %}<p>Aucun stagiaire sans dossier individuel admissible.</p>{% endif %}
 </details></section>{% endif %}
 {% else %}
 <section class="card"><h2>Mes devoirs</h2>
-  {% for t in tasks %}<article class="card ws-learner-task" id="task-{{ t.id }}">{{ task_ref(t) }}<h3>{{ t.title }}</h3><p class="ws-prose">{{ t.instructions }}</p>
-    {% for sub in submissions.get(t.id,[]) %}<p>{{ sub.answer }}</p>{{ proof(t,sub) }}{% if sub.reviewed_at %}<p><strong>Note : {{ sub.score }}/20</strong></p><p>{{ sub.feedback }}</p>{% else %}<p>Remis · En attente de correction</p>{% endif %}
-    {% else %}
-    {% if t.work_type == 'entry' %}
-      {% set work = available.get(t.id) %}
-      {% if work %}
-        <ol class="tp-steps"><li>Réalisez et validez l’écriture dans le dossier individuel : <strong>{{ work[0].name }}</strong> ({{ t.fiscal_year }}).</li><li>Revenez ici et actualisez la page. Sélectionnez les écritures réalisées.</li><li>Remettez votre travail au formateur.</li></ol>
-        <form method="post" action="/formation/{{ space.id }}/devoirs/{{ t.id }}/travailler" target="_blank" rel="noopener"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn btn-primary" type="submit">Ouvrir mes écritures (nouvel onglet)</button></form>
-        <p><a href="/formation/{{ space.id }}#task-{{ t.id }}">Actualiser mes écritures disponibles</a></p>
-      {% else %}<p class="tp-warning">Dossier individuel indisponible. Contactez votre formateur.</p>{% endif %}
-    {% endif %}
-    {% if t.work_type == 'text' or (work and work[1]) %}
-    <form method="post" action="/formation/{{ space.id }}/devoirs/{{ t.id }}/remise"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      {% if t.work_type == 'entry' %}<fieldset class="tp-entries"><legend>Écritures validées à associer (1 à 20)</legend>
-        {% for e in work[1] %}<label class="tp-entry"><input type="checkbox" name="entry_ids" value="{{ e.id }}"><span>{{ e.entry_number }} · {{ e.entry_date.strftime('%d/%m/%Y') }} · {{ e.label }}<small>{{ e.total_debit }} DH · {{ e.reference or 'Sans référence' }}</small></span></label>{% endfor %}
-      </fieldset><p class="tp-reference">Les 200 écritures validées les plus récentes de cet exercice sont proposées.</p>{% endif %}
-      <label>Réponse <textarea name="answer" maxlength="12000" required></textarea></label><button class="btn btn-primary" type="submit">Remettre le devoir</button>
-    </form>{% elif work %}<p>Aucune écriture validée disponible pour cet exercice.</p>{% endif %}{% endfor %}
-  </article>{% else %}<p>Aucun devoir publié.</p>{% endfor %}
+  {% set ns = namespace(remis=[]) %}{% for t in tasks %}{% if submissions.get(t.id) %}{% set ns.remis = ns.remis + [t.id] %}{% endif %}{% endfor %}
+  {% set a_remettre = tasks|rejectattr('id','in',ns.remis)|list %}{% set remis = tasks|selectattr('id','in',ns.remis)|list %}
+  {% if not tasks %}<p>Aucun devoir publié.</p>{% endif %}
+  {% if a_remettre %}<h3>À remettre ({{ a_remettre|length }})</h3>{% for t in a_remettre %}{{ devoir(t) }}{% endfor %}{% endif %}
+  {% if remis %}<details class="ws-fold" id="devoirs-remis"><summary>Devoirs remis ({{ remis|length }})</summary>{% for t in remis %}{{ devoir(t) }}{% endfor %}</details>{% endif %}
 </section>
 {% endif %}
+
 </div>
 {% endblock %}
