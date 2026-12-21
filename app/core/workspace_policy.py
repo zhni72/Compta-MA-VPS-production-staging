@@ -57,9 +57,11 @@ def effective_roles(db, user_id, company_id):
         if (not (settings.is_demo or settings.environment == 'test') or training.archived_at is not None
                 or training.draft or not training.starts_at <= now < training.ends_at or member is None or member.revoked):
             return frozenset()
-        if member.kind == 'learner' and (training.kind == 'group' or training.owner_id == user_id):
+        if member.kind == 'learner' and training.kind == 'individual' and training.owner_id == user_id:
+            # Seul le dossier comptable individuel du stagiaire autorise la saisie.
             allowed = {'COMPTABLE'}
-        elif member.kind == 'trainer':
+        elif member.kind in ('learner', 'trainer'):
+            # Dossier collectif commun (et dossiers dérivés) : consultation seule, jamais de saisie.
             allowed = {'LECTEUR'}
         else:
             return frozenset()
@@ -67,8 +69,11 @@ def effective_roles(db, user_id, company_id):
             parent = db.get(TrainingSpace, training.parent_group_id, populate_existing=True)
             if parent is None or parent.kind != 'group' or parent.parent_group_id is not None:
                 return frozenset()
-            # Access to a distributed individual case follows the parent cohort.
-            if not allowed.intersection(effective_roles(db, user_id, parent.company_id)):
+            # L'accès au dossier individuel dérivé suit l'appartenance effective au groupe parent :
+            # le stagiaire y est lecteur du collectif, la saisie reste dans son propre dossier.
+            parent_member = db.get(TrainingMember, (parent.id, user_id), populate_existing=True)
+            if (parent_member is None or parent_member.revoked or parent_member.kind != member.kind
+                    or not effective_roles(db, user_id, parent.company_id)):
                 return frozenset()
     if identity.is_superadmin and training is None:
         return frozenset(db.execute(select(Role.code)).scalars())
@@ -76,6 +81,11 @@ def effective_roles(db, user_id, company_id):
         OrganizationMembership, (OrganizationMembership.organization_id == CompanyRoleAssignment.organization_id) & (OrganizationMembership.user_id == CompanyRoleAssignment.user_id)).join(
         Company, (Company.id == CompanyRoleAssignment.company_id) & (Company.organization_id == CompanyRoleAssignment.organization_id)).where(
         CompanyRoleAssignment.user_id == user_id, CompanyRoleAssignment.company_id == company_id, OrganizationMembership.is_active.is_(True))).scalars())
+    # Les anciennes affectations collectives portaient COMPTABLE. Les lire
+    # comme LECTEUR sans modifier leurs lignes ni autoriser la saisie collective.
+    if (training is not None and training.kind == 'group' and member.kind == 'learner'
+            and 'COMPTABLE' in roles):
+        return frozenset({'LECTEUR'})
     return roles if allowed is None else roles.intersection(allowed)
 
 

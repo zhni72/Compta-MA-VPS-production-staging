@@ -175,7 +175,11 @@ def test_trainer_distributes_private_case(db,setup):
     assert effective_roles(db,a.id,case.company_id)=={'COMPTABLE'}
     assert effective_roles(db,trainer.id,case.company_id)=={'LECTEUR'}
     assert not effective_roles(db,b.id,case.company_id)
-    with pytest.raises(tr.TrainingDenied):tr.distribute_case(db,trainer.id,group.id,a.id,'Double')
+    # Dossier individuel provisionné automatiquement dès l'affectation : même moteur unique idempotent.
+    assert case.owner_id==a.id
+    assert db.scalar(select(func.count(TrainingSpace.id)).where(TrainingSpace.parent_group_id==group.id))==2
+    assert tr.distribute_case(db,trainer.id,group.id,a.id,'Double').id==case.id
+    assert db.scalar(select(func.count(TrainingSpace.id)).where(TrainingSpace.parent_group_id==group.id,TrainingSpace.owner_id==a.id))==1
     tr.revoke(db,admin.id,group.id,trainer.id)
     assert not effective_roles(db,trainer.id,case.company_id)
     tr.archive(db,admin.id,group.id)

@@ -41,9 +41,10 @@ def test_parameters_capacity_draft_and_parent(db,people):
     assert not effective_roles(db,a.id,s.company_id)
     assert not effective_roles(db,trainer.id,s.company_id)
     tr.activate(db,admin.id,s.id)
-    assert effective_roles(db,a.id,s.company_id)=={'COMPTABLE'}
+    assert effective_roles(db,a.id,s.company_id)=={'LECTEUR'}
     assert effective_roles(db,trainer.id,s.company_id)=={'LECTEUR'}
     child=tr.distribute_case(db,trainer.id,s.id,a.id,'Cas privé')
+    assert effective_roles(db,a.id,child.company_id)=={'COMPTABLE'}
     assert child.ends_at==s.ends_at
     assert set(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id==child.company_id)))=={2026}
     assert not effective_roles(db,b.id,child.company_id)
@@ -113,7 +114,9 @@ def test_http_confirmation_scope_and_expiry(db,people):
             assert c.post('/formation/confirmation',data=proof,headers=hdr,follow_redirects=False).status_code==403
             assert c.post(url,data={'target_id':trainer.id,'kind':'trainer'},headers=hdr,follow_redirects=False).status_code==303
             assert c.post(f'/formation/{s.id}/activer',headers=hdr,follow_redirects=False).status_code==303
-            assert effective_roles(db,a.id,s.company_id)=={'COMPTABLE'}
+            assert effective_roles(db,a.id,s.company_id)=={'LECTEUR'}
+            dossier_a=db.scalar(select(TrainingSpace).where(TrainingSpace.parent_group_id==s.id,TrainingSpace.owner_id==a.id))
+            assert dossier_a is not None and effective_roles(db,a.id,dossier_a.company_id)=={'COMPTABLE'}
             assert c.post(f'/parametres/espaces/{s.organization_id}/membres',data={'target_id':b.id,'active':'true'},headers=hdr,follow_redirects=False).status_code==422
             # A second session of the same administrator cannot borrow the grant.
             another=create_session(db,admin,mfa_passed=True); hdr2={'X-CSRF-Token':csrf_token_for_jti(decode_token(another)['jti'])}
@@ -168,13 +171,21 @@ def test_complete_group_path(db,ctx,people,monkeypatch):
                 assert not accessible_company_ids(db,u.id)
             post(c,f'/formation/{s.id}/activer',{},h)
             tutor,one,two=invited
-            assert all(accessible_company_ids(db,u.id)=={s.company_id} for u in invited)
+            dossiers={c.owner_id:c for c in db.scalars(select(TrainingSpace).where(TrainingSpace.parent_group_id==s.id))}
+            assert set(dossiers)=={one.id,two.id}
+            assert accessible_company_ids(db,tutor.id)=={s.company_id}|{d.company_id for d in dossiers.values()}
+            for d in dossiers.values():
+                assert effective_roles(db,tutor.id,d.company_id)=={'LECTEUR'}
+            for u in (one,two):
+                assert accessible_company_ids(db,u.id)=={s.company_id,dossiers[u.id].company_id}
+                assert effective_roles(db,u.id,s.company_id)=={'LECTEUR'}
+                assert effective_roles(db,u.id,dossiers[u.id].company_id)=={'COMPTABLE'}
             h=switch(c,tutor)
             post(c,f'/formation/{s.id}/devoirs',{'title':'CAS 01','instructions':'Apport fictif'},h)
             post(c,f'/formation/{s.id}/dossiers-individuels',{'learner_id':one.id,'name':'CAS PRATIQUE 01'},h)
             from app.models.training import TrainingTask
             task=db.scalar(select(TrainingTask).where(TrainingTask.space_id==s.id))
-            child=db.scalar(select(TrainingSpace).where(TrainingSpace.parent_group_id==s.id))
+            child=dossiers[one.id]
             h=switch(c,one)
             post(c,f'/formation/{s.id}/devoirs/{task.id}/remise',{'answer':'Remise privée A'},h)
             assert c.get(f'/formation/{child.id}',follow_redirects=False).status_code==200

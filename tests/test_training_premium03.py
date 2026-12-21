@@ -22,12 +22,16 @@ def test_structured_training_evidence(db, ctx, monkeypatch):
     for u in (a,b):
         tr.enroll(db, admin.id, group.id, u.id, 'learner')
     task = tr.add_task(db, teacher.id, group.id, 'Apport fictif', 'Saisie 5141/1111', 'entry', 2026)
-    with pytest.raises(tr.TrainingDenied):
-        tr.eligible_entries(db, group, task, a.id)
+    # Dossier individuel provisionné automatiquement à l'affectation : aucune preuve avant saisie.
+    ca = tr.learner_case(db, group, a.id)
+    cb = tr.learner_case(db, group, b.id)
+    assert ca.parent_group_id == group.id and cb.parent_group_id == group.id and ca.company_id != cb.company_id
+    assert tr.eligible_entries(db, group, task, a.id)[1] == []
     with pytest.raises(tr.TrainingDenied):
         tr.add_task(db, teacher.id, group.id, 'Année absente', 'Consigne', 'entry', 2099)
-    ca = tr.distribute_case(db, teacher.id, group.id, a.id, 'Cas A')
-    cb = tr.distribute_case(db, teacher.id, group.id, b.id, 'Cas B')
+    # Rattrapage explicite : même moteur unique, idempotent, aucun doublon.
+    assert tr.distribute_case(db, teacher.id, group.id, a.id, 'Cas A').id == ca.id
+    assert tr.distribute_case(db, teacher.id, group.id, b.id, 'Cas B').id == cb.id
 
     def entry(case, author, year=2026, validate=True, label='Apport'):
         fy = db.scalar(select(FiscalYear).where(FiscalYear.company_id==case.company_id,FiscalYear.year==year))

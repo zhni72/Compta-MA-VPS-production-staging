@@ -543,7 +543,7 @@ def render(
         level = "info"
     from app.services.workspace_admin import managed_organizations
     from app.models import FiscalYear
-    from app.services.training import visible_spaces
+    from app.services.training import active_delegation, visible_spaces
     db = object_session(user) if isinstance(user, User) else None
     authenticated = bool(db is not None and context.get("personal_menu_available", True))
     platform = bool(authenticated and is_platform_admin(db, user.id))
@@ -558,7 +558,10 @@ def render(
             fiscal_years = list(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id == company.id).order_by(FiscalYear.year.desc())))
     from app.web.read_period import preferred_year
     workspace_preference = preferred_year(request, db, company, fiscal_years) if fiscal_years else None
-    formation_available = bool(authenticated and settings.is_demo and (platform or visible_spaces(db, user.id)))
+    # LAC-DEMO-FINAL-06 : une habilitation pédagogique active ouvre l'espace formateur
+    # même avant la première formation (le brouillon n'est pas encore « visible »).
+    formation_available = bool(authenticated and settings.is_demo and (
+        platform or visible_spaces(db, user.id) or active_delegation(db, user.id) is not None))
     organization_label = None
     organization_logo = None
     company_logo = None

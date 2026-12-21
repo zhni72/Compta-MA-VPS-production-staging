@@ -9,7 +9,8 @@ from app.core.audit import log_action
 from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, is_platform_admin
 from app.db.seed import create_company, get_or_create_fiscal_year
 from app.models import Company, User, PlatformAdminAssignment, FiscalYear, Entry
-from app.models.training import TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission, TrainingSubmissionEntry
+from app.models.training import (TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission,
+                                TrainingSubmissionEntry, TrainingInvitation, TrainingTrainerDelegation)
 from app.models.workspace import Organization
 
 
@@ -47,6 +48,65 @@ def _target(db, actor_id, user_id):
     return target
 
 
+DELEGATION_MAX_DAYS = 180
+DELEGATION_DEFAULT_DAYS = 30
+
+
+def _delegation_row(db, user_id, *, lock=False):
+    stmt = select(TrainingTrainerDelegation).where(
+        TrainingTrainerDelegation.user_id == user_id,
+        TrainingTrainerDelegation.revoked_at.is_(None),
+        TrainingTrainerDelegation.expires_at > now(),
+    ).order_by(TrainingTrainerDelegation.id.desc()).limit(1).execution_options(populate_existing=True)
+    if lock:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def active_delegation(db, user_id, *, lock=False):
+    """Habilitation pédagogique effective : identité active, non révoquée, non expirée, environnement qualifié."""
+    if not enabled() or _identity(db, user_id) is None:
+        return None
+    return _delegation_row(db, user_id, lock=lock)
+
+
+def scope(db, actor_id):
+    """Rôle effectif de gestion : 'admin' (plateforme) ou 'delegue' (habilitation active), sinon refus."""
+    _require(enabled())
+    if is_platform_admin(db, actor_id):
+        return 'admin', None
+    delegation = active_delegation(db, actor_id, lock=True)
+    _require(delegation is not None)
+    return 'delegue', delegation
+
+
+def _manage(db, actor_id, s, role, delegation):
+    """Un délégué n'agit que sur les formations dont il est formateur responsable."""
+    if role == 'delegue':
+        _require(s.archived_at is None and s.responsible_trainer_id == actor_id)
+        m = db.get(TrainingMember, (s.id, actor_id), populate_existing=True)
+        _require(m is not None and m.kind == 'trainer' and not m.revoked)
+
+
+def can_manage(db, actor_id, s):
+    if not enabled() or s.archived_at is not None:
+        return False
+    if is_platform_admin(db, actor_id):
+        return True
+    if active_delegation(db, actor_id) is None or s.responsible_trainer_id != actor_id:
+        return False
+    m = db.get(TrainingMember, (s.id, actor_id), populate_existing=True)
+    return bool(m is not None and m.kind == 'trainer' and not m.revoked)
+
+
+def managed_spaces(db, actor_id):
+    """Formations dont l'identité est formateur responsable, brouillons et clôturées inclus."""
+    if not enabled() or _identity(db, actor_id) is None:
+        return []
+    return list(db.scalars(select(TrainingSpace).where(
+        TrainingSpace.responsible_trainer_id == actor_id, TrainingSpace.archived_at.is_(None)).order_by(TrainingSpace.id)))
+
+
 def _space(db, space_id, lock=False):
     stmt = select(TrainingSpace).where(TrainingSpace.id == space_id).execution_options(populate_existing=True)
     if lock:
@@ -54,6 +114,84 @@ def _space(db, space_id, lock=False):
     s = db.execute(stmt).scalar_one_or_none()
     _require(s is not None)
     return s
+
+
+def _pedagogical_identity(db, email):
+    """Identité pédagogique existante, résolue par adresse exacte, sans annuaire exposé."""
+    from app.services.mailer import valid_email
+    email = (email or '').strip().lower()
+    _require(bool(email) and len(email) <= 150 and valid_email(email))
+    identity = db.execute(select(User).where(func.lower(User.email) == email).limit(1)).scalar_one_or_none()
+    _require(identity is not None and _identity(db, identity.id) is not None)
+    _require(not identity.is_superadmin and db.get(PlatformAdminAssignment, identity.id) is None)
+    _require(db.scalar(select(TrainingMember.space_id).where(TrainingMember.user_id == identity.id).limit(1)) is not None)
+    return identity
+
+
+def grant_delegation(db, actor_id, user_id, days=DELEGATION_DEFAULT_DAYS):
+    """Attribution explicite par un administrateur plateforme, bornée dans le temps."""
+    _admin(db, actor_id)
+    _require(type(days) is int and 1 <= days <= DELEGATION_MAX_DAYS)
+    _target(db, actor_id, user_id)
+    db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    _require(_delegation_row(db, user_id, lock=True) is None)
+    moment = now()
+    row = TrainingTrainerDelegation(user_id=user_id, granted_by=actor_id, granted_at=moment,
+                                    expires_at=moment + timedelta(days=days))
+    db.add(row); db.flush()
+    log_action(db, 'TRAINING_DELEGATION_GRANTED', 'TrainingTrainerDelegation', row.id, user_id=actor_id,
+               payload={'user_id': user_id, 'days': days, 'expires_at': row.expires_at.isoformat()})
+    return row
+
+
+def revoke_delegation(db, actor_id, delegation_id):
+    """Révocation immédiate : les invitations encore en attente de cet émetteur sont invalidées."""
+    from app.models import AccountRequest, DEMANDE_EXPIREE, DEMANDE_INVITATION_EMISE
+    _admin(db, actor_id)
+    row = db.execute(select(TrainingTrainerDelegation).where(TrainingTrainerDelegation.id == delegation_id)
+                     .with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+    _require(row is not None and row.revoked_at is None and row.expires_at > now())
+    moment = now()
+    row.revoked_at = moment; row.revoked_by = actor_id
+    pending = list(db.execute(select(AccountRequest).join(TrainingInvitation, TrainingInvitation.request_id == AccountRequest.id).where(
+        TrainingInvitation.issued_by_delegation_id == row.id, AccountRequest.status == DEMANDE_INVITATION_EMISE,
+        AccountRequest.created_user_id.is_(None), AccountRequest.invitation_token_hash.is_not(None))
+        .with_for_update().execution_options(populate_existing=True)).scalars())
+    for request in pending:
+        request.status = DEMANDE_EXPIREE; request.invitation_token_hash = None; request.updated_at = moment
+    db.flush()
+    log_action(db, 'TRAINING_DELEGATION_REVOKED', 'TrainingTrainerDelegation', row.id, user_id=actor_id,
+               payload={'user_id': row.user_id, 'pending_invitations': len(pending)})
+    return row
+
+
+def delegation_rows(db):
+    """Historique lisible des habilitations pour l'administration plateforme."""
+    rows = list(db.execute(select(TrainingTrainerDelegation, User).join(User, User.id == TrainingTrainerDelegation.user_id)
+                           .order_by(TrainingTrainerDelegation.id.desc()).limit(100)))
+    moment = now()
+    result = []
+    for row, identity in rows:
+        if row.revoked_at is not None:
+            state = 'révoquée'
+        elif row.expires_at <= moment:
+            state = 'expirée'
+        elif _identity(db, row.user_id) is None:
+            state = 'suspendue (identité inactive)'
+        elif not enabled():
+            state = 'inactive (environnement non qualifié)'
+        else:
+            state = 'active'
+        result.append((row, identity.full_name, identity.email, state))
+    return result
+
+
+def delegation_candidates(db):
+    """Identités actives non administratives, sur décision explicite de l'administrateur."""
+    rows = list(db.scalars(select(User).where(
+        User.is_active.is_(True), User.status == 'actif').order_by(User.full_name)))
+    return [(u.id, u.full_name, u.email) for u in rows
+            if not u.is_superadmin and _identity(db, u.id) is not None and not is_platform_admin(db, u.id)]
 
 
 def _open(space):
@@ -82,6 +220,7 @@ def parameters(*, starts_on="", ends_on="", days=None, years=(2025, 2026), max_l
 ENREGISTRE_LABELS = {"brouillon": "Brouillon", "publie": "Publié", "archive": "Archivé"}
 OPERATIONNEL_LABELS = {"non_ouvert": "Non ouvert (brouillon)", "planifie": "Planifié",
                        "ouvert": "Ouvert", "termine": "Terminé", "archive": "Archivé",
+                       "cloture": "Clôturée (lecture seule)",
                        "indisponible": "Dossier ou organisation indisponible",
                        "parent_indisponible": "Groupe parent indisponible",
                        "ferme": "Formation indisponible dans cet environnement"}
@@ -100,6 +239,8 @@ def _operationnel(db, space, moment):
         return "non_ouvert"
     if moment < space.starts_at:
         return "planifie"
+    if space.closed_at is not None:
+        return "cloture"
     if not enabled():
         return "ferme"
     company = db.get(Company, space.company_id)
@@ -134,6 +275,7 @@ def etats(db, space, membre=None):
                 'termine': 'Accès terminé',
                 'planifie': 'Accès à venir',
                 'non_ouvert': 'Accès non ouvert — brouillon',
+                'cloture': 'Accès en lecture seule — formation clôturée',
                 'parent_indisponible': 'Accès fermé — groupe parent indisponible',
             }.get(operationnel, 'Accès indisponible — ' + OPERATIONNEL_LABELS[operationnel])
         else:
@@ -171,14 +313,14 @@ def _audit(db, action, s, actor, payload=None):
     log_action(db, action, 'TrainingSpace', s.id, user_id=actor, company_id=s.company_id, payload=payload)
 
 
-def _enroll(db, actor_id, s, user_id, kind, *, distributed_self=False):
-    if not distributed_self:
-        _target(db, actor_id, user_id)
-    else:
-        _require(actor_id == user_id and kind == 'trainer' and s.parent_group_id is not None)
+def _enroll(db, actor_id, s, user_id, kind):
+    _target(db, actor_id, user_id)
     if s.parent_group_id is not None:
-        participant(db, user_id, s.parent_group_id, kind)
-    _require(_enrollable(s) and kind in ('learner', 'trainer'))
+        # Le dossier dérivé suit l'appartenance au groupe parent, y compris avant son ouverture
+        # (brouillon/planifié) : les droits comptables effectifs restent, eux, conditionnés à l'ouverture.
+        parent_member = db.get(TrainingMember, (s.parent_group_id, user_id), populate_existing=True)
+        _require(parent_member is not None and parent_member.kind == kind and not parent_member.revoked)
+    _require(_enrollable(s) and s.closed_at is None and kind in ('learner', 'trainer'))
     if kind == 'learner' and s.max_learners is not None:
         count = db.scalar(select(func.count()).select_from(TrainingMember).where(TrainingMember.space_id == s.id, TrainingMember.kind == 'learner', TrainingMember.revoked.is_(False)))
         _require(count < s.max_learners)
@@ -188,14 +330,43 @@ def _enroll(db, actor_id, s, user_id, kind, *, distributed_self=False):
     db.add(TrainingMember(space_id=s.id, user_id=user_id, kind=kind))
     if kind == 'trainer' and s.responsible_trainer_id is None:
         s.responsible_trainer_id = user_id
-    _grant_company_roles(db, user_id, s.company_id, ['COMPTABLE' if kind == 'learner' else 'LECTEUR'])
+    _grant_company_roles(db, user_id, s.company_id,
+                         ['COMPTABLE' if kind == 'learner' and s.kind == 'individual' else 'LECTEUR'])
     _audit(db, 'TRAINING_MEMBER_ADDED', s, actor_id, {'user_id': user_id, 'kind': kind})
+    if s.kind == 'group':
+        if kind == 'learner':
+            # Affectation effective : le moteur unique provisionne le dossier comptable individuel.
+            _provision_case(db, s, user_id, actor_id=actor_id, origin='affectation')
+        else:
+            for case in db.scalars(select(TrainingSpace).where(TrainingSpace.parent_group_id == s.id)
+                                   .with_for_update().execution_options(populate_existing=True)):
+                _attach_case_trainer(db, case, user_id, actor_id, 'groupe')
 
 
-def create_space(db, actor_id, name, kind, owner_id=None, *, trainer_id=None, options=None):
-    _admin(db, actor_id)
+def _attach_trainer(db, actor_id, s):
+    """Auto-assignation du formateur habilité comme responsable pédagogique de sa propre formation."""
+    _require(s.kind in ('group', 'individual') and s.responsible_trainer_id is None and s.closed_at is None)
+    _require(db.get(TrainingMember, (s.id, actor_id)) is None)
+    db.add(TrainingMember(space_id=s.id, user_id=actor_id, kind='trainer'))
+    s.responsible_trainer_id = actor_id
+    _grant_company_roles(db, actor_id, s.company_id, ['LECTEUR'])
+    _audit(db, 'TRAINING_MEMBER_ADDED', s, actor_id, {'user_id': actor_id, 'kind': 'trainer', 'reason': 'habilitation'})
+
+
+def create_space(db, actor_id, name, kind, owner_id=None, *, trainer_id=None, options=None, owner_email=None, invited_identity=False):
+    role, delegation = scope(db, actor_id)
     name = _text(name, 150)
     _require(kind in ('individual', 'group'))
+    _require(trainer_id is None or (role == 'admin' and not invited_identity))
+    if invited_identity:
+        _require(role == 'delegue' and kind == 'individual' and owner_id is not None and owner_email is None)
+    elif role == 'delegue':
+        _require(owner_id is None)
+        if owner_email is not None:
+            _require(kind == 'individual')
+            owner_id = _pedagogical_identity(db, owner_email).id
+    else:
+        _require(owner_email is None)
     _require((kind == 'individual') == (owner_id is not None))
     if owner_id is not None:
         _target(db, actor_id, owner_id)
@@ -205,7 +376,9 @@ def create_space(db, actor_id, name, kind, owner_id=None, *, trainer_id=None, op
         _target(db, actor_id, trainer_id)
         _require(trainer_id != owner_id)
     s = _new_space(db, actor_id, name, kind, owner_id, options=options)
-    if trainer_id is not None:
+    if role == 'delegue':
+        _attach_trainer(db, actor_id, s)
+    elif trainer_id is not None:
         _enroll(db, actor_id, s, trainer_id, "trainer")
     return s
 
@@ -214,6 +387,7 @@ def _new_space(db, actor_id, name, kind, owner_id, parent=None, options=None):
     # No legacy dossier is cloned or reused.
     if parent is not None:
         years = list(db.scalars(select(FiscalYear.year).where(FiscalYear.company_id==parent.company_id).order_by(FiscalYear.year)))
+        _require(bool(years))
         options = dict(start=now(), end=parent.ends_at, years=years, max_learners=None, description=parent.description, objectives=parent.objectives, draft=False)
     options = options or parameters()
     c = create_company(db, 'FORMATION FICTIVE - ' + name, year=options['years'][0], require_ice=False)
@@ -231,50 +405,174 @@ def _new_space(db, actor_id, name, kind, owner_id, parent=None, options=None):
 
 
 def activate(db, actor_id, space_id):
-    _admin(db, actor_id)
+    role, delegation = scope(db, actor_id)
     s = _space(db, space_id, lock=True)
-    _require(s.draft and _enrollable(s))
+    _manage(db, actor_id, s, role, delegation)
+    _require(s.draft and _enrollable(s) and s.closed_at is None)
     s.draft = False
     db.flush()
-    _audit(db, 'TRAINING_SPACE_ACTIVATED', s, actor_id)
+    _audit(db, 'TRAINING_SPACE_ACTIVATED', s, actor_id, {'role': role})
 
 
 def update_content(db, actor_id, space_id, description, objectives):
-    _admin(db, actor_id)
+    role, delegation = scope(db, actor_id)
     s = _space(db, space_id, lock=True)
-    _require(_enrollable(s) and len(description.strip()) <= 4000 and len(objectives.strip()) <= 4000)
+    _manage(db, actor_id, s, role, delegation)
+    _require(_enrollable(s) and s.closed_at is None and len(description.strip()) <= 4000 and len(objectives.strip()) <= 4000)
     s.description, s.objectives = description.strip(), objectives.strip()
     db.flush()
-    _audit(db, 'TRAINING_SPACE_CONTENT_UPDATED', s, actor_id)
+    _audit(db, 'TRAINING_SPACE_CONTENT_UPDATED', s, actor_id, {'role': role})
+
+
+def _pending_reviews(db, space_id):
+    return db.scalar(select(func.count()).select_from(TrainingSubmission).join(
+        TrainingTask, TrainingTask.id == TrainingSubmission.task_id).where(
+        TrainingTask.space_id == space_id, TrainingSubmission.reviewed_at.is_(None))) or 0
+
+
+def pending_reviews(db, space_id):
+    """Remises en attente de correction dans la formation et ses dossiers individuels dérivés."""
+    s = _space(db, space_id)
+    children = list(db.scalars(select(TrainingSpace.id).where(TrainingSpace.parent_group_id == s.id)))
+    return _pending_reviews(db, s.id) + sum(
+        _pending_reviews(db, cid) for cid in children
+        if db.get(TrainingSpace, cid, populate_existing=True).closed_at is None)
+
+
+def close(db, actor_id, space_id, *, acknowledge_pending=False):
+    """Clôture pédagogique distincte de l'archive : consultation seule, preuves et résultats conservés.
+
+    Aucune clôture silencieuse : si des remises restent à corriger, la reconnaissance explicite
+    est obligatoire. Les dossiers individuels dérivés d'un groupe suivent la même clôture.
+    """
+    role, delegation = scope(db, actor_id)
+    s = _space(db, space_id, lock=True)
+    _manage(db, actor_id, s, role, delegation)
+    _require(not s.draft and s.archived_at is None and s.closed_at is None and now() < s.ends_at)
+    children = list(db.scalars(select(TrainingSpace).where(
+        TrainingSpace.parent_group_id == s.id).with_for_update().execution_options(populate_existing=True)))
+    # Ne jamais réécrire la clôture d'un dossier déjà clôturé.
+    targets = [s] + [c for c in children if c.closed_at is None]
+    counts = {t.id: _pending_reviews(db, t.id) for t in targets}
+    pending = sum(counts.values())
+    _require(type(acknowledge_pending) is bool and (pending == 0 or acknowledge_pending))
+    moment = now()
+    for target in targets:
+        _require(target.closed_at is None)
+        target.closed_at = moment; target.closed_by = actor_id; target.closed_pending = counts[target.id]
+    db.flush()
+    _audit(db, 'TRAINING_SPACE_CLOSED', s, actor_id, {'role': role, 'pending_reviews': pending,
+                                                     'acknowledged': pending > 0, 'children': [c.id for c in children]})
+    return pending
+
+
+def _default_case_name(group, learner):
+    """Nom du dossier fictif individuel généré automatiquement (borné à 150 caractères)."""
+    return _text((f"{group.name} — dossier individuel — {learner.full_name or 'Stagiaire'}")[:150], 150)
+
+
+def _group_case(db, group_id, learner_id, *, lock=False):
+    """Dossier individuel dérivé d'un groupe pour un stagiaire ; ne crée jamais rien ici."""
+    stmt = select(TrainingSpace).where(
+        TrainingSpace.parent_group_id == group_id, TrainingSpace.owner_id == learner_id,
+    ).order_by(TrainingSpace.id).limit(1).execution_options(populate_existing=True)
+    if lock:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _attach_case_trainer(db, case, trainer_id, actor_id, origin):
+    """Rattache un formateur du groupe à un dossier individuel dérivé (lecture seule)."""
+    member = db.get(TrainingMember, (case.id, trainer_id), populate_existing=True)
+    if member is not None:
+        _require(member.kind == 'trainer' and not member.revoked)
+        return False
+    parent_member = db.get(TrainingMember, (case.parent_group_id, trainer_id), populate_existing=True)
+    _require(parent_member is not None and parent_member.kind == 'trainer' and not parent_member.revoked)
+    db.add(TrainingMember(space_id=case.id, user_id=trainer_id, kind='trainer'))
+    _grant_company_roles(db, trainer_id, case.company_id, ['LECTEUR'])
+    _audit(db, 'TRAINING_MEMBER_ADDED', case, actor_id, {'user_id': trainer_id, 'kind': 'trainer', 'origin': origin})
+    return True
+
+
+def _provision_case(db, group, learner_id, *, actor_id, name=None, origin='affectation'):
+    """Moteur unique de provisionnement automatique des dossiers comptables individuels.
+
+    Appelé à l'affectation effective d'un stagiaire (administration plateforme ou formateur
+    habilité), à l'acceptation valide d'une invitation, et pour le rattrapage explicite.
+    Atomique dans la transaction appelante (aucun commit interne) et sans doublon : un dossier
+    déjà provisionné est réutilisé tel quel, sous la contrainte unique (groupe, stagiaire).
+    """
+    from app.models import User
+    _require(group.kind == 'group' and group.parent_group_id is None and group.closed_at is None and _enrollable(group))
+    learner = db.get(User, learner_id)
+    _require(learner is not None and _identity(db, learner_id) is not None)
+    membership = db.get(TrainingMember, (group.id, learner_id), populate_existing=True)
+    _require(membership is not None and membership.kind == 'learner' and not membership.revoked)
+    existing = _group_case(db, group.id, learner_id, lock=True)
+    if existing is not None:
+        _require(existing.kind == 'individual')
+        return existing, False
+    label = _text(name, 150) if name is not None else _default_case_name(group, learner)
+    case = _new_space(db, actor_id, label, 'individual', learner_id, parent=group)
+    # Tous les formateurs du groupe, y compris ceux affectés avant le stagiaire,
+    # doivent pouvoir corriger ses preuves ; toujours en lecture seule.
+    trainers = list(db.scalars(select(TrainingMember.user_id).where(
+        TrainingMember.space_id == group.id, TrainingMember.kind == 'trainer',
+        TrainingMember.revoked.is_(False)).order_by(TrainingMember.user_id)))
+    for tutor in trainers:
+        _attach_case_trainer(db, case, tutor, actor_id, origin)
+    _audit(db, 'TRAINING_CASE_DISTRIBUTED', case, actor_id,
+           {'parent_group_id': group.id, 'learner_id': learner_id, 'origin': origin})
+    return case, True
 
 
 def distribute_case(db, actor_id, group_id, learner_id, name):
+    """Rattrapage idempotent d'un dossier individuel : même moteur unique, jamais de doublon."""
     parent, _ = participant(db, actor_id, group_id, 'trainer', lock=True)
     _require(parent.kind == 'group' and parent.parent_group_id is None)
     participant(db, learner_id, group_id, 'learner')
-    _require(db.scalar(select(TrainingSpace.id).where(TrainingSpace.parent_group_id == group_id, TrainingSpace.owner_id == learner_id)) is None)
-    s = _new_space(db, actor_id, _text(name, 150), 'individual', learner_id, parent=parent)
-    _enroll(db, actor_id, s, actor_id, 'trainer', distributed_self=True)
-    _audit(db, 'TRAINING_CASE_DISTRIBUTED', s, actor_id, {'parent_group_id': group_id})
-    return s
+    case, _ = _provision_case(db, parent, learner_id, actor_id=actor_id, name=name, origin='distribution')
+    return case
 
 
-def enroll(db, actor_id, space_id, user_id, kind):
-    _admin(db, actor_id)
+def enroll(db, actor_id, space_id, user_id=None, kind='learner', *, email=None):
+    """Affectation ciblée : admin par identité, délégué par adresse exacte d'une identité pédagogique."""
+    role, delegation = scope(db, actor_id)
     s = _space(db, space_id, lock=True)
+    _manage(db, actor_id, s, role, delegation)
+    _require(s.closed_at is None)
+    if role == 'delegue':
+        _require(kind == 'learner' and user_id is None and email is not None and s.kind == 'group')
+        user_id = _pedagogical_identity(db, email).id
+    _require(user_id is not None)
     _enroll(db, actor_id, s, user_id, kind)
 
 
 def revoke(db, actor_id, space_id, user_id):
-    _admin(db, actor_id)
+    """Révocation d'accès avec traçabilité ; le délégué ne peut révoquer que des stagiaires de son périmètre."""
+    role, delegation = scope(db, actor_id)
     s = _space(db, space_id, lock=True)
+    _manage(db, actor_id, s, role, delegation)
+    _require(s.closed_at is None)
     m = db.get(TrainingMember, (space_id, user_id), populate_existing=True)
     _require(m is not None and not m.revoked)
+    _require(role == 'admin' or m.kind == 'learner')
     m.revoked = True
     if s.responsible_trainer_id == user_id:
         s.responsible_trainer_id = None
+    children = []
+    if s.kind == 'group' and m.kind == 'learner':
+        for child in db.scalars(select(TrainingSpace).where(
+                TrainingSpace.parent_group_id == s.id, TrainingSpace.owner_id == user_id)
+                .with_for_update().execution_options(populate_existing=True)):
+            cm = db.get(TrainingMember, (child.id, user_id), populate_existing=True)
+            if cm is not None and not cm.revoked:
+                cm.revoked = True
+                children.append(child.id)
     db.flush()
-    _audit(db, 'TRAINING_MEMBER_REVOKED', s, actor_id, {'user_id': user_id})
+    _audit(db, 'TRAINING_MEMBER_REVOKED', s, actor_id, {'user_id': user_id, 'role': role,
+                                                       **({'children': children} if children else {})})
 
 
 def archive(db, actor_id, space_id):
@@ -286,11 +584,12 @@ def archive(db, actor_id, space_id):
     _audit(db, 'TRAINING_SPACE_ARCHIVED', s, actor_id)
 
 
-def participant(db, actor_id, space_id, kind=None, lock=False):
+def participant(db, actor_id, space_id, kind=None, lock=False, *, allow_closed=False):
+    """Accès à un espace : les mutations exigent une formation non clôturée, la lecture peut rester ouverte."""
     _require(enabled())
     s = _space(db, space_id, lock=lock)
     m = db.get(TrainingMember, (space_id, actor_id), populate_existing=True)
-    _require(_open(s) and m is not None and not m.revoked and (kind is None or m.kind == kind))
+    _require(_open(s) and (allow_closed or s.closed_at is None) and m is not None and not m.revoked and (kind is None or m.kind == kind))
     _require(bool(effective_roles(db, actor_id, s.company_id)))
     return s, m
 
@@ -319,18 +618,18 @@ def add_task(db, actor_id, space_id, title, instructions, work_type="text", fisc
 
 
 def _task(db, s, task_id):
-    t = db.get(TrainingTask, task_id)
+    t = db.get(TrainingTask, task_id, populate_existing=True)
     _require(t is not None and t.space_id == s.id)
     return t
 
 
-def learner_case(db, space, learner_id):
+def learner_case(db, space, learner_id, *, allow_closed=False):
     """Never resolve a peer's company or the collective accounting dossier."""
-    participant(db, learner_id, space.id, 'learner')
+    participant(db, learner_id, space.id, 'learner', allow_closed=allow_closed)
     case = space if space.kind == 'individual' else db.scalar(select(TrainingSpace).where(
         TrainingSpace.parent_group_id == space.id, TrainingSpace.owner_id == learner_id))
     _require(case is not None and case.kind == 'individual' and case.owner_id == learner_id)
-    participant(db, learner_id, case.id, 'learner')
+    participant(db, learner_id, case.id, 'learner', allow_closed=allow_closed)
     return case
 
 
@@ -342,20 +641,20 @@ def entry_query(case, task, learner_id):
 
 
 def eligible_entries(db, space, task, learner_id):
-    case = learner_case(db, space, learner_id)
+    case = learner_case(db, space, learner_id, allow_closed=True)
     return case, list(db.scalars(entry_query(case, task, learner_id).order_by(
         Entry.entry_date.desc(), Entry.id.desc()).limit(200)))
 
 
 def submission_evidence(db, space, task, sub, viewer_id, viewer_kind):
     # A parent trainer must ALSO hold effective read rights to the individual case.
-    participant(db, viewer_id, space.id, viewer_kind)
+    participant(db, viewer_id, space.id, viewer_kind, allow_closed=True)
     if viewer_kind == 'learner':
         _require(sub.user_id == viewer_id)
     if task.work_type != 'entry':
         return []
-    case = learner_case(db, space, sub.user_id)
-    participant(db, viewer_id, case.id, viewer_kind)
+    case = learner_case(db, space, sub.user_id, allow_closed=True)
+    participant(db, viewer_id, case.id, viewer_kind, allow_closed=True)
     ids = list(db.scalars(select(TrainingSubmissionEntry.entry_id).where(
         TrainingSubmissionEntry.task_id == task.id, TrainingSubmissionEntry.user_id == sub.user_id)))
     entries = list(db.scalars(entry_query(case, task, sub.user_id).where(Entry.id.in_(ids)).order_by(Entry.id)))
@@ -398,7 +697,7 @@ def review(db, actor_id, space_id, task_id, user_id, score, feedback):
 
 
 def activity_summary(db, actor_id, space_id):
-    s, m = participant(db, actor_id, space_id)
+    s, m = participant(db, actor_id, space_id, allow_closed=True)
     tasks = db.scalar(select(func.count(TrainingTask.id)).where(TrainingTask.space_id == s.id))
     stmt = select(func.count(TrainingSubmission.task_id), func.count(TrainingSubmission.reviewed_at)).join(TrainingTask, TrainingTask.id == TrainingSubmission.task_id).where(TrainingTask.space_id == s.id)
     if m.kind == 'learner':
@@ -409,7 +708,7 @@ def activity_summary(db, actor_id, space_id):
 
 
 def task_view(db, actor_id, space_id):
-    s, m = participant(db, actor_id, space_id)
+    s, m = participant(db, actor_id, space_id, allow_closed=True)
     tasks = list(db.scalars(select(TrainingTask).where(TrainingTask.space_id == s.id).order_by(TrainingTask.id)))
     stmt = select(TrainingSubmission).join(TrainingTask, TrainingTask.id == TrainingSubmission.task_id).where(TrainingTask.space_id == s.id)
     if m.kind == 'learner':
@@ -419,16 +718,16 @@ def task_view(db, actor_id, space_id):
 
 
 def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=None, space_name=None, *, individual_options=None):
-    """Admin-only invitation into existing IAM. No public registration enabled."""
+    """Invitation privée dans l'IAM existant. Admin plateforme ou formateur délégué dans son périmètre."""
     from app.models import AccountRequest, DEMANDE_KIND_FORMATION, DEMANDE_INVITATION_EMISE
-    from app.models.training import TrainingInvitation
     from app.services import account_requests as iam, mail_content
     from app.services.mailer import valid_email, queue_email
-    _admin(db, actor_id)
+    role, delegation = scope(db, actor_id)
     email = _text(email, 150).lower()
     _require(valid_email(email))
     first_name = _text(first_name, 80); last_name = _text(last_name, 80)
     _require(kind in ('individual', 'learner', 'trainer'))
+    _require(role == 'admin' or kind != 'trainer')
     _require(1 <= settings.invitation_hours <= 24)
     if kind == 'individual':
         _require(space_id is None)
@@ -439,8 +738,10 @@ def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=
     else:
         _require(individual_options is None)
         _require(space_id is not None and not space_name)
-        s = _space(db,space_id,lock=True)
-        _require(_enrollable(s) and s.parent_group_id is None and (kind != 'learner' or s.kind == 'group'))
+        s = _space(db, space_id, lock=True)
+        _require(_enrollable(s) and s.closed_at is None and s.parent_group_id is None and (kind != 'learner' or s.kind == 'group'))
+        if role == 'delegue':
+            _manage(db, actor_id, s, role, delegation)
         company_name = s.name
         space_name = None
     iam._verrou_email(db,email)
@@ -453,12 +754,33 @@ def issue_invitation(db, actor_id, email, first_name, last_name, kind, space_id=
         invitation_token_hash=iam.token_hash(token),invitation_expires_at=now()+timedelta(hours=settings.invitation_hours),
         assigned_roles='[]',assigned_company_ids='[]',decided_by=actor_id,decided_at=now())
     db.add(request); db.flush()
-    db.add(TrainingInvitation(request_id=request.id,kind=kind,space_id=space_id,space_name=space_name,options_json=json.dumps(individual_options) if individual_options is not None else None)); db.flush()
+    db.add(TrainingInvitation(request_id=request.id,kind=kind,space_id=space_id,space_name=space_name,options_json=json.dumps(individual_options) if individual_options is not None else None,
+                              issued_by_delegation_id=delegation.id if role == 'delegue' else None)); db.flush()
     subject, text, html = mail_content.invitation(first_name,token,'Formateur' if kind=='trainer' else 'Stagiaire')
     queue_email(db,to_email=email,subject=subject,body_text=text,body_html=html,kind='invitation',dedupe_key=f'invit-demande-{request.id}')
-    log_action(db,'TRAINING_INVITATION_ISSUED','AccountRequest',request.id,user_id=actor_id,payload={'kind':kind,'space_id':space_id})
+    log_action(db,'TRAINING_INVITATION_ISSUED','AccountRequest',request.id,user_id=actor_id,payload={'kind':kind,'space_id':space_id,'role':role,'delegation_id':delegation.id if role == 'delegue' else None})
     # Plain token is not returned to the interface; existing transactional outbox delivers it.
     return request
+
+
+def _assert_issuer(db, actor_id, invitation):
+    """Revalidation de l'émetteur à l'acceptation : droits effectifs, périmètre et habilitation courants.
+
+    Une invitation émise sous une habilitation révoquée ou expirée reste invalide pour toujours.
+    """
+    if invitation.issued_by_delegation_id is None:
+        _admin(db, actor_id)
+        return 'admin'
+    _require(enabled() and _identity(db, actor_id) is not None and not is_platform_admin(db, actor_id))
+    row = db.execute(select(TrainingTrainerDelegation).where(TrainingTrainerDelegation.id == invitation.issued_by_delegation_id)
+                     .with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+    _require(row is not None and row.user_id == actor_id and row.revoked_at is None and row.expires_at > now())
+    if invitation.space_id is not None:
+        s = _space(db, invitation.space_id)
+        _require(s.archived_at is None and s.closed_at is None and s.responsible_trainer_id == actor_id)
+        m = db.get(TrainingMember, (s.id, actor_id), populate_existing=True)
+        _require(m is not None and m.kind == 'trainer' and not m.revoked)
+    return 'delegue'
 
 
 def accept_invitation(db, request, invitation, password_hash):
@@ -467,13 +789,17 @@ def accept_invitation(db, request, invitation, password_hash):
     from app.services import account_requests as iam
     _require(request.kind==DEMANDE_KIND_FORMATION and request.status==DEMANDE_INVITATION_EMISE and request.created_user_id is None)
     _require(request.decided_by is not None and request.assigned_roles=='[]' and request.assigned_company_ids=='[]')
-    _admin(db,request.decided_by)
+    issuer_role = _assert_issuer(db, request.decided_by, invitation)
     if invitation.kind=='individual':
         _require(invitation.space_id is None and bool(invitation.space_name))
     else:
         _require(invitation.kind in ('learner','trainer') and invitation.space_id is not None and invitation.space_name is None)
         s = _space(db,invitation.space_id,lock=True)
-        _require(_enrollable(s) and s.parent_group_id is None and (invitation.kind!='learner' or s.kind=='group'))
+        _require(_enrollable(s) and s.closed_at is None and s.parent_group_id is None and (invitation.kind!='learner' or s.kind=='group'))
+        # Revérifier le responsable et son appartenance après verrouillage du groupe,
+        # car une révocation administrative peut intervenir avant ce verrou.
+        if issuer_role == 'delegue':
+            _assert_issuer(db, request.decided_by, invitation)
     iam._verrou_email(db,request.email)
     _require(not iam._compte_existant(db,request.email))
     user=User(email=request.email,full_name=f'{request.first_name} {request.last_name}'[:150],password_hash=password_hash,
@@ -481,9 +807,12 @@ def accept_invitation(db, request, invitation, password_hash):
     db.add(user); db.flush()
     if invitation.kind=='individual':
         options=parameters(**json.loads(invitation.options_json)) if invitation.options_json else None
-        s=create_space(db,request.decided_by,invitation.space_name,'individual',user.id,options=options)
+        s=create_space(db,request.decided_by,invitation.space_name,'individual',user.id,options=options,
+                       invited_identity=(issuer_role == 'delegue'))
         invitation.space_id=s.id
     else:
+        # Acceptation valide d'une invitation stagiaire : le moteur unique de provisionnement
+        # crée le dossier comptable individuel dans la même transaction (aucun doublon possible).
         _enroll(db,request.decided_by,s,user.id,invitation.kind)
     # Expiration is scoped to the space; no global privileges or legacy associations.
     request.invitation_token_hash=None;request.created_user_id=user.id
@@ -494,10 +823,14 @@ def accept_invitation(db, request, invitation, password_hash):
 
 def revoke_invitation(db,actor_id,request_id):
     from app.models import AccountRequest, DEMANDE_INVITATION_EMISE, DEMANDE_EXPIREE
-    from app.models.training import TrainingInvitation
-    _admin(db,actor_id)
+    role, delegation = scope(db, actor_id)
     request=db.execute(select(AccountRequest).where(AccountRequest.id==request_id).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
-    _require(request is not None and db.get(TrainingInvitation,request_id) is not None and request.status==DEMANDE_INVITATION_EMISE and request.created_user_id is None and request.invitation_token_hash is not None)
+    invitation = db.get(TrainingInvitation, request_id, populate_existing=True)
+    _require(request is not None and invitation is not None and request.status==DEMANDE_INVITATION_EMISE and request.created_user_id is None and request.invitation_token_hash is not None)
+    if role == 'delegue':
+        _require(invitation.issued_by_delegation_id == delegation.id)
+        if invitation.space_id is not None:
+            _manage(db, actor_id, _space(db, invitation.space_id), role, delegation)
     request.status=DEMANDE_EXPIREE;request.invitation_token_hash=None;request.updated_at=now()
     db.flush()
-    log_action(db,'TRAINING_INVITATION_REVOKED','AccountRequest',request.id,user_id=actor_id)
+    log_action(db,'TRAINING_INVITATION_REVOKED','AccountRequest',request.id,user_id=actor_id,payload={'role':role})

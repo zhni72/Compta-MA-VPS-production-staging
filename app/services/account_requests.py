@@ -336,6 +336,17 @@ def accepter_invitation(db: Session, token: str, *, password_hash: str) -> tuple
     même transaction.
     """
     empreinte = token_hash(token)
+    # Ordre commun à la révocation de délégation : délégation puis demande.
+    # La première lecture n'accorde aucun droit et le jeton est revérifié
+    # après acquisition des verrous. Les invitations historiques restent inchangées.
+    if settings.is_demo or settings.environment == 'test':
+        from app.models.training import TrainingInvitation, TrainingTrainerDelegation
+        delegation_id = db.scalar(select(TrainingInvitation.issued_by_delegation_id).join(
+            AccountRequest, AccountRequest.id == TrainingInvitation.request_id).where(
+            AccountRequest.invitation_token_hash == empreinte))
+        if delegation_id is not None:
+            db.execute(_avec_verrou(select(TrainingTrainerDelegation.id).where(
+                TrainingTrainerDelegation.id == delegation_id), db)).scalar_one_or_none()
     demande = db.execute(
         _avec_verrou(
             select(AccountRequest).where(AccountRequest.invitation_token_hash == empreinte),

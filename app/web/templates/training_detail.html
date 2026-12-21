@@ -23,7 +23,7 @@
 <article class="card ws-learner-task" id="task-{{ t.id }}">{{ task_ref(t) }}<h3>{{ t.title }}</h3><p class="ws-prose">{{ t.instructions }}</p>
   {% for sub in submissions.get(t.id,[]) %}<p>{{ sub.answer }}</p>{{ proof(t,sub) }}{% if sub.reviewed_at %}<p><strong>Note : {{ sub.score }}/20</strong></p><p>{{ sub.feedback }}</p>{% else %}<p>Remis · En attente de correction</p>{% endif %}
   {% else %}
-  {% if t.work_type == 'entry' %}
+  {% if cloturee %}<p class="tp-reference">Formation clôturée : consultation seule, aucune remise n'est possible.</p>{% else %}{% if t.work_type == 'entry' %}
     {% set work = available.get(t.id) %}
     {% if work %}
       <ol class="tp-steps"><li>Réalisez et validez l’écriture dans le dossier individuel : <strong>{{ work[0].name }}</strong> ({{ t.fiscal_year }}).</li><li>Revenez ici et actualisez la page. Sélectionnez les écritures réalisées.</li><li>Remettez votre travail au formateur.</li></ol>
@@ -37,7 +37,7 @@
       {% for e in work[1] %}<label class="tp-entry"><input type="checkbox" name="entry_ids" value="{{ e.id }}"><span>{{ e.entry_number }} · {{ e.entry_date.strftime('%d/%m/%Y') }} · {{ e.label }}<small>{{ e.total_debit|money }} · {{ e.reference or 'Sans référence' }}</small></span></label>{% endfor %}
     </fieldset><p class="tp-reference">Les 200 écritures validées les plus récentes de cet exercice sont proposées.</p>{% endif %}
     <label>Réponse <textarea name="answer" maxlength="12000" required></textarea></label><button class="btn btn-primary" type="submit">Remettre le devoir</button>
-  </form>{% elif work %}<p>Aucune écriture validée disponible pour cet exercice.</p>{% endif %}{% endfor %}
+  </form>{% elif work %}<p>Aucune écriture validée disponible pour cet exercice.</p>{% endif %}{% endif %}{% endfor %}
 </article>
 {% endmacro %}
 {% block content %}
@@ -54,6 +54,7 @@
     <button type="submit" class="btn btn-primary">Ouvrir le dossier comptable de formation</button>
   </form>{% endif %}
 </div>
+{% if cloturee %}<div class="card"><p class="tp-warning" role="status"><strong>Formation clôturée</strong> — consultation seule : devoirs, résultats et preuves restent lisibles, aucune nouvelle remise ni correction n'est possible.</p></div>{% endif %}
 {% set total_submissions = submissions.values() | map('length') | sum %}
 <div class="grid cols-3 ws-kpi-grid" aria-label="Suivi pédagogique">
   <div class="kpi"><div class="label">Devoirs publiés</div><div class="value">{{ tasks|length }}</div></div>
@@ -62,18 +63,18 @@
 </div>
 {% if space.description or space.objectives %}<section class="card"><h2>Présentation et objectifs</h2><p>{{ space.description }}</p><p>{{ space.objectives }}</p></section>{% endif %}
 {% if member.kind == 'trainer' %}
-<nav class="tp-nav" aria-label="Navigation pédagogique"><a href="#evaluations">À corriger</a><a href="#nouveau-devoir">Nouveau devoir</a><a href="#devoirs">Devoirs et suivi</a><a href="#evaluations-terminees">Évaluations terminées</a>{% if space.kind=='group' %}<a href="#dossiers">Dossiers individuels</a>{% endif %}</nav>
+<nav class="tp-nav" aria-label="Navigation pédagogique"><a href="#evaluations">À corriger</a><a href="#nouveau-devoir">Nouveau devoir</a><a href="#devoirs">Devoirs et suivi</a><a href="#evaluations-terminees">Évaluations terminées</a>{% if space.kind=='group' %}<a href="#dossiers">Dossiers individuels</a>{% endif %}{% if peut_gerer and not cloturee %}<a href="#cloture">Clôture</a>{% endif %}</nav>
 <div class="card tp-filter"><label for="tp-search">Rechercher un stagiaire, un devoir, un exercice ou un statut</label><input id="tp-search" type="search" data-filter="tp-result" placeholder="Nom, DEV-…, 2026, remis…"><p data-filter-result="tp-result" role="status"></p></div>
 <section class="card" id="evaluations"><div class="ws-section-heading"><h2>Corrections à effectuer</h2><span class="ws-tag ws-tag-attention">{{ total_submissions - reviewed }} en attente</span></div>
   {% if total_submissions == reviewed %}<p>Aucune remise en attente de correction.</p>{% endif %}
   {% for t in tasks %}{% for sub in submissions.get(t.id, []) if not sub.reviewed_at %}
-  <article class="card ws-review tp-result" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ names.get(sub.user_id,'') }} {{ sub.user_id }} à corriger remis"><div>{{ task_ref(t) }}<h3>{{ t.title }} — {{ names.get(sub.user_id, 'Stagiaire') }}</h3><p class="tp-reference">Stagiaire #{{ sub.user_id }} · Remis le {{ sub.submitted_at.strftime('%d/%m/%Y %H:%M') }} UTC</p><p class="ws-eyebrow">Consignes</p><p class="ws-prose">{{ t.instructions }}</p><p class="ws-eyebrow">Remise du stagiaire</p><p class="ws-prose">{{ sub.answer }}</p>{{ proof(t,sub) }}</div><div class="ws-review-form">{% if evidence.get((t.id,sub.user_id)) is not none %}{{ evaluation(t, sub) }}{% else %}<p>Correction bloquée tant que les preuves ne sont pas accessibles.</p>{% endif %}</div></article>
+  <article class="card ws-review tp-result" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ names.get(sub.user_id,'') }} {{ sub.user_id }} à corriger remis"><div>{{ task_ref(t) }}<h3>{{ t.title }} — {{ names.get(sub.user_id, 'Stagiaire') }}</h3><p class="tp-reference">Stagiaire #{{ sub.user_id }} · Remis le {{ sub.submitted_at.strftime('%d/%m/%Y %H:%M') }} UTC</p><p class="ws-eyebrow">Consignes</p><p class="ws-prose">{{ t.instructions }}</p><p class="ws-eyebrow">Remise du stagiaire</p><p class="ws-prose">{{ sub.answer }}</p>{{ proof(t,sub) }}</div><div class="ws-review-form">{% if cloturee %}<p>Formation clôturée : correction impossible, la remise reste consultable.</p>{% elif evidence.get((t.id,sub.user_id)) is not none %}{{ evaluation(t, sub) }}{% else %}<p>Correction bloquée tant que les preuves ne sont pas accessibles.</p>{% endif %}</div></article>
   {% endfor %}{% endfor %}
 </section>
 <section class="card" id="devoirs"><h2>Devoirs publiés et suivi par stagiaire</h2>
-  <details class="ws-fold" id="nouveau-devoir"><summary>Nouveau devoir</summary><form method="post" action="/formation/{{ space.id }}/devoirs">
+  {% if cloturee %}<p class="tp-warning">Formation clôturée : consultation seule, la publication de nouveaux devoirs est fermée.</p>{% else %}<details class="ws-fold" id="nouveau-devoir"><summary>Nouveau devoir</summary><form method="post" action="/formation/{{ space.id }}/devoirs">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Titre <input name="title" maxlength="150" required></label><label>Type de devoir <select name="work_type"><option value="text">Réponse libre</option><option value="entry">Écriture comptable avec preuve</option></select></label><label>Exercice (pour un devoir comptable) <select name="fiscal_year"><option value="">— Choisir —</option>{% for year in years %}<option value="{{ year }}">{{ year }}</option>{% endfor %}</select></label><label>Consignes <textarea name="instructions" maxlength="8000" rows="5" required></textarea></label><button class="btn btn-primary" type="submit">Publier le devoir</button>
-  </form></details>
+  </form></details>{% endif %}
   {% for t in tasks %}<details class="org-details ws-fold"><summary>{{ t.title }} — {{ submissions.get(t.id, [])|length }} remise(s)</summary>{{ task_ref(t) }}<p>{{ t.instructions }}</p>
   <div class="table-wrap"><table><thead><tr><th scope="col">Stagiaire</th><th scope="col">Statut</th><th scope="col">Résultat</th></tr></thead><tbody>
   {% for uid,name in participants.items() %}{% set ss=(submissions.get(t.id,[])|selectattr('user_id','equalto',uid)|list|first) %}{% if ss or uid in learners|map(attribute=0)|list %}
@@ -86,8 +87,14 @@
   <details class="org-details tp-result ws-fold" data-filter-text="{{ t.title }} DEV-{{ '%06d'|format(t.id) }} {{ t.fiscal_year or '' }} {{ names.get(sub.user_id,'') }} {{ sub.user_id }} évalué"><summary>{{ t.title }} — {{ names.get(sub.user_id, 'Stagiaire') }} — {{ sub.score }}/20</summary>{{ task_ref(t) }}<p class="tp-reference">Stagiaire #{{ sub.user_id }}</p><p>{{ sub.answer }}</p>{{ proof(t,sub) }}<p><strong>Commentaire :</strong> {{ sub.feedback }}</p></details>
   {% endfor %}{% endfor %}
 </section>
-{% if space.kind=='group' %}<section class="card" id="dossiers"><details class="ws-fold"><summary>Distribuer un dossier individuel</summary>
-  {% set remaining = learners|rejectattr('0','in',learner_cases)|list %}{% if remaining %}<form method="post" action="/formation/{{ space.id }}/dossiers-individuels"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Stagiaire <select name="learner_id" required>{% for uid,name in remaining %}<option value="{{ uid }}">{{ name }}</option>{% endfor %}</select></label><label>Nom du dossier fictif <input name="name" maxlength="150" required></label><button class="btn" type="submit">Créer le dossier individuel</button></form>{% else %}<p>Aucun stagiaire sans dossier individuel admissible.</p>{% endif %}
+{% if peut_gerer %}<section class="card" id="cloture"><h2>Clôture de la formation</h2>
+{% if cloturee %}<p>Formation clôturée le {{ space.closed_at.strftime('%d/%m/%Y %H:%M') }} UTC : consultation seule, résultats et preuves conservés.</p>
+{% else %}{% if pending_reviews %}<p class="tp-warning">{{ pending_reviews }} remise(s) en attente de correction. La clôture exige une reconnaissance explicite.</p>{% endif %}
+<form method="post" action="/formation/{{ space.id }}/cloturer"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% if pending_reviews %}<label><input type="checkbox" name="acknowledge_pending" value="true" required> Je reconnais que {{ pending_reviews }} remise(s) resteront non corrigées et que la formation devient consultable en lecture seule</label>{% endif %}<button class="btn" type="submit">Clôturer la formation</button></form>
+<p class="tp-reference">La clôture est distincte de l'archivage : elle ne supprime aucun devoir, résultat ou preuve et n'est pas réversible.</p>{% endif %}</section>{% endif %}
+{% if space.kind=='group' %}<section class="card" id="dossiers"><details class="ws-fold"><summary>Dossiers individuels (provisionnement automatique)</summary>
+  <p class="tp-reference">Chaque stagiaire affecté (ou dont l'invitation est acceptée) reçoit automatiquement son dossier comptable individuel. Le dossier collectif commun reste en consultation seule pour les stagiaires.</p>
+  {% set remaining = learners|rejectattr('0','in',learner_cases)|list %}{% if cloturee %}<p class="tp-warning">Formation clôturée : la distribution de nouveaux dossiers individuels est fermée.</p>{% elif remaining %}<form method="post" action="/formation/{{ space.id }}/dossiers-individuels"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Stagiaire <select name="learner_id" required>{% for uid,name in remaining %}<option value="{{ uid }}">{{ name }}</option>{% endfor %}</select></label><label>Nom du dossier fictif <input name="name" maxlength="150" required></label><button class="btn" type="submit">Créer le dossier individuel</button></form>{% else %}<p>Aucun stagiaire sans dossier individuel admissible.</p>{% endif %}
 </details></section>{% endif %}
 {% else %}
 <section class="card"><h2>Mes devoirs</h2>

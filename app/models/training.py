@@ -32,6 +32,9 @@ class TrainingSpace(Base):
     max_learners: Mapped[int | None] = mapped_column()
     responsible_trainer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_training_responsible_trainer"))
     draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    closed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_training_closed_by"))
+    closed_pending: Mapped[int | None] = mapped_column()
 
 
 class TrainingMember(Base):
@@ -95,6 +98,7 @@ class TrainingInvitation(Base):
     space_id: Mapped[int | None] = mapped_column(ForeignKey('training_spaces.id'))
     space_name: Mapped[str | None] = mapped_column(String(150))
     options_json: Mapped[str | None] = mapped_column(Text)
+    issued_by_delegation_id: Mapped[int | None] = mapped_column(ForeignKey("training_trainer_delegations.id", name="fk_training_invitation_delegation"))
 
 
 class TrainingAdminGrant(Base):
@@ -102,3 +106,24 @@ class TrainingAdminGrant(Base):
     __tablename__ = "training_admin_grants"
     jti: Mapped[str] = mapped_column(ForeignKey("user_sessions.jti", ondelete="CASCADE"), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class TrainingTrainerDelegation(Base):
+    """Habilitation pédagogique explicite, temporaire et révocable, accordée par un administrateur plateforme.
+
+    Elle n'élargit aucun rôle global, ne modifie ni l'IAM ni les droits comptables et ne
+    s'applique qu'aux formations dont l'identité habilitée est formateur responsable.
+    """
+    __tablename__ = 'training_trainer_delegations'
+    __table_args__ = (
+        CheckConstraint('expires_at > granted_at', name=conv('ck_training_delegation_dates')),
+        CheckConstraint('revoked_at IS NULL OR revoked_at >= granted_at', name=conv('ck_training_delegation_revoked')),
+        Index('ix_training_trainer_delegations_user', 'user_id'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', name='fk_training_delegation_user'))
+    granted_by: Mapped[int] = mapped_column(ForeignKey('users.id', name='fk_training_delegation_granted_by'))
+    granted_at: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    revoked_by: Mapped[int | None] = mapped_column(ForeignKey('users.id', name='fk_training_delegation_revoked_by'))

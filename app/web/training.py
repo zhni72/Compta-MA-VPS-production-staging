@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.workspace_policy import is_platform_admin
 from app.db.session import get_db
 from app.models import User, AccountRequest, UserSession, UserTotp, FiscalYear
-from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant, TrainingSpace
+from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant, TrainingSpace, TrainingTrainerDelegation
 from app.services import training as tr
 from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE, COMPANY_COOKIE
 from app.web.read_period import COOKIE as READ_PERIOD_COOKIE, preference_cookie
@@ -56,6 +56,45 @@ def _sensitive(db, request, user):
     _ordinary(db, request, user)
     if not _recent(db, request, user):
         raise TrainingConfirmationRequired()
+
+
+def _delegate_session(db, request, user):
+    """Session adossée du formateur délégué ; la MFA reste exigée dès qu'elle l'est pour l'identité."""
+    try:
+        payload = decode_token(request.cookies.get(SESSION_COOKIE, ""))
+        row = db.get(UserSession, str(payload["jti"]), populate_existing=True)
+    except Exception as exc:
+        raise NotAuthorized() from exc
+    moment = tr.now()
+    if (row is None or row.user_id != user.id or row.revoked_at is not None
+            or row.absolute_expires_at is None or row.absolute_expires_at <= moment):
+        raise NotAuthorized()
+    from app.services.sessions import mfa_required_for
+    if mfa_required_for(user) and not row.mfa_passed:
+        raise NotAuthorized()
+    return row
+
+
+def _manager(db, request, user, sensitive=False):
+    """Gestion pédagogique : admin plateforme (confirmation renforcée si sensible) ou formateur habilité.
+
+    Le périmètre réel reste décidé par le service (`scope` + `_manage`) : un délégué n'agit
+    que sur ses propres formations et ne déclenche jamais une opération réservée à
+    l'administration (habilitation, archivage, affectation d'un formateur).
+    """
+    try:
+        role, _ = tr.scope(db, user.id)
+    except tr.TrainingDenied as exc:
+        raise NotAuthorized() from exc
+    if role == 'admin':
+        _session(db, request, user)
+        if sensitive and not _recent(db, request, user):
+            raise TrainingConfirmationRequired()
+        return role
+    if sensitive:
+        raise NotAuthorized()
+    _delegate_session(db, request, user)
+    return role
 
 
 @router.post('/formation/confirmation')
@@ -162,12 +201,31 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
     users = []
     members = {}
     invitations = []
+    delegations = []
+    candidats = []
+    gestion = []
+    habilite = False
     if platform:
         users = list(db.scalars(select(User).where(User.is_active.is_(True), User.status == 'actif').order_by(User.full_name)))
         users = [u for u in users if u.id != user.id and not is_platform_admin(db,u.id)]
         invitations = list(db.execute(select(AccountRequest, TrainingInvitation).join(TrainingInvitation, TrainingInvitation.request_id==AccountRequest.id).order_by(AccountRequest.id.desc()).limit(200)))
         for m, name in db.execute(select(TrainingMember, User.full_name).join(User, User.id == TrainingMember.user_id)):
             members.setdefault(m.space_id, []).append((m,name))
+        delegations = tr.delegation_rows(db)
+        candidats = tr.delegation_candidates(db)
+    else:
+        habilite = tr.active_delegation(db, user.id) is not None
+        if habilite:
+            miennes = set(db.scalars(select(TrainingTrainerDelegation.id).where(TrainingTrainerDelegation.user_id == user.id)))
+            for s in tr.managed_spaces(db, user.id):
+                m = db.get(TrainingMember, (s.id, user.id), populate_existing=True)
+                lignes = []
+                if s.kind == 'group' and s.closed_at is None:
+                    lignes = list(db.execute(select(TrainingMember, User.full_name).join(User, User.id == TrainingMember.user_id).where(TrainingMember.space_id == s.id, TrainingMember.kind == 'learner', TrainingMember.revoked.is_(False)).order_by(User.full_name)))
+                gestion.append({'space': s, 'etat': tr.etats(db, s, m),
+                                'pending': tr.pending_reviews(db, s.id) if not s.draft and s.closed_at is None else 0,
+                                'members': lignes})
+            invitations = list(db.execute(select(AccountRequest, TrainingInvitation).join(TrainingInvitation, TrainingInvitation.request_id==AccountRequest.id).where(TrainingInvitation.issued_by_delegation_id.in_(miennes)).order_by(AccountRequest.id.desc()).limit(50))) if miennes else []
     confirmed = False
     if platform:
         try:
@@ -186,48 +244,61 @@ def index(request: Request, user: User = Depends(get_web_user), db: Session = De
             except tr.TrainingDenied:
                 continue
         spaces = [space for space in spaces if space.id in training_summary]
-    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s, m=None: tr.etats(db,s,m),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
+    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,delegations=delegations,candidats=candidats,gestion=gestion,habilite=habilite,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s, m=None: tr.etats(db,s,m),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
 
 
 @router.post('/formation/espaces')
-def create(request: Request, name: str=Form(...),kind: str=Form(...),owner_id: str=Form(""), trainer_id: str=Form(""), starts_on: str=Form(""),ends_on: str=Form(""),days: int|None=Form(None),years: list[int]=Form(default=[2025,2026]),max_learners:int|None=Form(None),description:str=Form(""),objectives:str=Form(""),draft:bool=Form(False),model:str=Form("blank"),user: User=Depends(get_web_user),db: Session=Depends(get_db)):
-    _ordinary(db,request,user)
-    if trainer_id:
-        _sensitive(db,request,user)
+def create(request: Request, name: str=Form(...),kind: str=Form(...),owner_id: str=Form(""), trainer_id: str=Form(""), email: str=Form(""), starts_on: str=Form(""),ends_on: str=Form(""),days: int|None=Form(None),years: list[int]=Form(default=[2025,2026]),max_learners:int|None=Form(None),description:str=Form(""),objectives:str=Form(""),draft:bool=Form(False),model:str=Form("blank"),user: User=Depends(get_web_user),db: Session=Depends(get_db)):
+    role = _manager(db,request,user,sensitive=bool(trainer_id))
     for value in (owner_id,trainer_id):
         if value and (not value.isascii() or not value.isdecimal() or len(value)>10):
             raise NotAuthorized()
-    if model != 'blank':
+    if model != 'blank' or len(email) > 150:
         raise NotAuthorized()
+    # Un délégué ne choisit ni propriétaire ni formateur : son périmètre est fixé par le service.
+    if (role == 'admin' and email) or (role == 'delegue' and (owner_id or trainer_id)):
+        raise NotAuthorized()
+    email = email.strip().lower()
     def provision():
         options=tr.parameters(starts_on=starts_on,ends_on=ends_on,days=days,years=years,max_learners=max_learners,description=description,objectives=objectives,draft=draft)
+        if role == 'delegue':
+            return tr.create_space(db,user.id,name,kind,None,options=options,owner_email=email or None)
         return tr.create_space(db,user.id,name,kind,int(owner_id) if owner_id else None,trainer_id=int(trainer_id) if trainer_id else None,options=options)
     return _mutate(db,provision,'/formation','Espace pédagogique créé.')
 
 
 @router.post('/formation/{space_id}/activer')
 def activate(space_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
+    _manager(db,request,user)
     return _mutate(db,lambda:tr.activate(db,user.id,space_id),'/formation','Formation activée.')
 
 
 @router.post('/formation/{space_id}/contenu')
 def update_content(space_id:int,request:Request,description:str=Form(""),objectives:str=Form(""),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
+    _manager(db,request,user)
     return _mutate(db,lambda:tr.update_content(db,user.id,space_id,description,objectives),'/formation','Paramètres pédagogiques enregistrés.')
 
 
 @router.post('/formation/{space_id}/membres')
-def enroll(request:Request,space_id:int,target_id:int=Form(...),kind:str=Form(...),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
-    if kind == 'trainer':
-        _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,target_id,kind),'/formation','Participant affecté.')
+def enroll(request:Request,space_id:int,target_id:str=Form(""),kind:str=Form(...),email:str=Form(""),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    role = _manager(db,request,user,sensitive=(kind == 'trainer'))
+    if target_id and (not target_id.isascii() or not target_id.isdecimal() or len(target_id)>10):
+        raise NotAuthorized()
+    if len(email) > 150:
+        raise NotAuthorized()
+    if role == 'delegue':
+        # Le délégué n'affecte que des stagiaires, par adresse exacte, dans ses propres formations.
+        if target_id or kind != 'learner' or not email.strip():
+            raise NotAuthorized()
+        return _mutate(db,lambda:tr.enroll(db,user.id,space_id,kind='learner',email=email.strip()),'/formation','Participant affecté.')
+    if not target_id:
+        raise NotAuthorized()
+    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,int(target_id),kind),'/formation','Participant affecté.')
 
 
 @router.post('/formation/{space_id}/membres/{target_id}/revoquer')
 def revoke(request:Request,space_id:int,target_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
+    _manager(db,request,user)
     return _mutate(db,lambda:tr.revoke(db,user.id,space_id,target_id),'/formation',
                    'Accès pédagogique révoqué.', notice=lambda: _revocation_notice(db,space_id,target_id))
 
@@ -237,6 +308,28 @@ def archive(request:Request,space_id:int,user:User=Depends(get_web_user),db:Sess
     _sensitive(db,request,user)
     return _mutate(db,lambda:tr.archive(db,user.id,space_id),'/formation',
                    'Formation archivée sans suppression.', notice=lambda: _archive_notices(db,space_id))
+
+
+@router.post('/formation/{space_id}/cloturer')
+def close(space_id:int,request:Request,acknowledge_pending:bool=Form(False),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    role = _manager(db,request,user)
+    destination = '/formation' if role == 'admin' else f'/formation/{space_id}'
+    return _mutate(db,lambda:tr.close(db,user.id,space_id,acknowledge_pending=acknowledge_pending),destination,
+                   'Formation clôturée : activités pédagogiques gelées, preuves et résultats conservés.')
+
+
+@router.post('/formation/habilitations')
+def grant_delegation(request:Request,user_id:str=Form(""),days:int=Form(tr.DELEGATION_DEFAULT_DAYS),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    _sensitive(db,request,user)
+    if not user_id.isascii() or not user_id.isdecimal() or len(user_id)>10:
+        raise NotAuthorized()
+    return _mutate(db,lambda:tr.grant_delegation(db,user.id,int(user_id),days),'/formation','Habilitation pédagogique attribuée.')
+
+
+@router.post('/formation/habilitations/{delegation_id}/revoquer')
+def revoke_delegation(delegation_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
+    _sensitive(db,request,user)
+    return _mutate(db,lambda:tr.revoke_delegation(db,user.id,delegation_id),'/formation','Habilitation pédagogique révoquée.')
 
 
 @router.get('/formation/{space_id}', response_class=HTMLResponse)
@@ -281,7 +374,7 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
     learner_cases = {}
     if m.kind == 'trainer' and s.kind == 'group':
         learner_cases = {owner: cid for owner, cid in db.execute(select(TrainingSpace.owner_id, TrainingSpace.id).where(TrainingSpace.parent_group_id == s.id))}
-    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions))
+    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions),peut_gerer=tr.can_manage(db,user.id,s),pending_reviews=tr.pending_reviews(db,s.id) if m.kind=='trainer' and not s.draft else 0,cloturee=s.closed_at is not None,now=tr.now())
 
 
 @router.post('/formation/{space_id}/devoirs')
@@ -323,9 +416,7 @@ def distribute(space_id:int,learner_id:int=Form(...),name:str=Form(...),user:Use
 
 @router.post('/formation/invitations')
 def invite(request:Request,email:str=Form(...),first_name:str=Form(...),last_name:str=Form(...),kind:str=Form(...),space_id:str=Form(""),space_name:str=Form(""),starts_on:str=Form(""),ends_on:str=Form(""),days:int|None=Form(None),years:list[int]=Form(default=[2025,2026]),description:str=Form(""),objectives:str=Form(""),draft:bool=Form(False),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
-    if kind == 'trainer':
-        _sensitive(db,request,user)
+    _manager(db,request,user,sensitive=(kind == 'trainer'))
     if space_id and (not space_id.isascii() or not space_id.isdecimal() or len(space_id)>10):
         raise NotAuthorized()
     options=dict(starts_on=starts_on,ends_on=ends_on,days=days,years=years,description=description,objectives=objectives,draft=draft) if kind=="individual" else None
@@ -337,6 +428,6 @@ def invite(request:Request,email:str=Form(...),first_name:str=Form(...),last_nam
 
 @router.post('/formation/invitations/{request_id}/revoquer')
 def revoke_invitation(request:Request,request_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
-    _ordinary(db,request,user)
+    _manager(db,request,user)
     return _mutate(db,lambda:tr.revoke_invitation(db,user.id,request_id),'/formation',
                    'Invitation révoquée.', notice=lambda: _invitation_notice(db,request_id))
