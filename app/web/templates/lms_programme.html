@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="academy-page">{% include "academy_nav.html" %}
 <div class="page-head ws-hero"><div><h1>{{ programme.name }}</h1><p>{{ programme.description }}</p><p>{{ programme.objectives }}</p></div><a class="btn" href="/lms/catalogue">Catalogue</a></div>
 {% if current %}
 <section class="card"><h2>Créer une session · version {{ current.version_number }}</h2>
@@ -16,4 +17,5 @@
 {% else %}<p>Aucune version.</p>{% endfor %}
 {% if platform %}<form method="post" action="/lms/programmes/{{ programme.id }}/versions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Créer une nouvelle version</button></form>{% endif %}
 </section>
+</div>
 {% endblock %}

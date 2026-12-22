@@ -1,0 +1,15 @@
+{% set auth_title = "Double authentification" %}
+{% set auth_intro = "Saisissez le code de votre application d’authentification." %}
+{% include "academy_auth_head.html" %}
+<form method="post" action="/mfa/verifier" class="auth-form" id="form-verification">
+<input type="hidden" name="next" value="{{ next_url or '/' }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<div class="auth-field"><label for="code">Code à 6 chiffres <span aria-hidden="true">*</span></label>
+<input type="text" id="code" name="code" required autofocus inputmode="numeric" pattern="[0-9 ]{6,9}" maxlength="9" autocomplete="one-time-code" placeholder="123 456" aria-describedby="auth-time">
+<small id="auth-time">Session de vérification limitée à 5 minutes.</small></div>
+<button type="submit" class="btn btn-primary auth-primary">Vérifier</button>
+</form>
+<div class="auth-secondary">
+<form method="post" action="/deconnexion"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="auth-outline" type="submit">Annuler et changer de compte</button></form>
+<a href="/assistance">Je n’ai pas accès à mon application d’authentification</a></div>
+</section></main><script src="/static/js/academy-auth.js" defer></script></body></html>

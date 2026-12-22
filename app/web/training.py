@@ -1,12 +1,12 @@
 """Interface de formation, mutations protégées par le CSRF global et IAM existants."""
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.core.workspace_policy import is_platform_admin
 from app.db.session import get_db
 from app.models import User, AccountRequest, UserSession, UserTotp, FiscalYear
-from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant, TrainingSpace, TrainingTrainerDelegation
+from app.models.training import TrainingMember, TrainingInvitation, TrainingAdminGrant, TrainingSpace, TrainingTrainerDelegation, TrainingSessionProgram
 from app.services import training as tr
 from app.web.deps import get_web_user, render, NotAuthorized, TrainingConfirmationRequired, SESSION_COOKIE, COMPANY_COOKIE
 from app.web.read_period import COOKIE as READ_PERIOD_COOKIE, preference_cookie
@@ -116,7 +116,15 @@ def confirm(request: Request, reauth_password: str=Form(...), reauth_code: str=F
     from app.core.audit import log_action
     log_action(db, 'TRAINING_REAUTH_CONFIRMED', 'User', user.id, user_id=user.id)
     db.commit()
+    if request.headers.get("accept") == "application/json":
+        return JSONResponse({"confirmed": True}, headers={"Cache-Control": "no-store"})
     return RedirectResponse('/formation', status_code=303)
+
+
+@router.get('/formation/confirmation-etat')
+def confirmation_state(request: Request, user: User=Depends(get_web_user), db: Session=Depends(get_db)):
+    _ordinary(db, request, user)
+    return JSONResponse({"confirmed": _recent(db, request, user)}, headers={"Cache-Control": "no-store"})
 
 
 def _notification(db, email, name, detail, key):
@@ -192,59 +200,131 @@ def _mutate(db, call, destination, success, notice=None):
     return notice_redirect(destination, success, level)
 
 
+def academy_learner_directory(db, actor_id, page=1, per_page=20, *, search="", state=""):
+    """Presentation projection; only combine independently visible learner spaces.
+    A child without its visible parent stays a standalone entry. No access is inferred.
+    """
+    visible = {s.id: s for s in tr.visible_spaces(db, actor_id)}
+    if not visible:
+        return [], 0, {}
+    learner_ids = set(db.scalars(select(TrainingMember.space_id).where(
+        TrainingMember.user_id == actor_id, TrainingMember.kind == "learner",
+        TrainingMember.revoked.is_(False), TrainingMember.space_id.in_(visible))))
+    linked = {}
+    for s in visible.values():
+        if (s.parent_group_id in learner_ids and s.id in learner_ids
+                and s.owner_id == actor_id and s.parent_group_id in visible):
+            linked.setdefault(s.parent_group_id, []).append(s)
+    children = {s.id for values in linked.values() for s in values}
+    term = search.strip()[:150].casefold()
+
+    def matches(s):
+        if term and term not in s.name.casefold() and term not in f"for-{s.id:06d}":
+            return False
+        return (not state or
+                (state == "archive" and s.archived_at is not None) or
+                (state == "brouillon" and s.archived_at is None and s.draft) or
+                (state == "ouvert" and tr._open(s) and s.closed_at is None) or
+                (state == "cloture" and s.archived_at is None and s.closed_at is not None))
+
+    roots = [s for s in visible.values() if s.id not in children
+             and any(matches(item) for item in [s, *linked.get(s.id, [])])]
+    roots.sort(key=lambda s: max([s.id, *[c.id for c in linked.get(s.id, [])]]), reverse=True)
+    rows = roots[(page-1)*per_page:page*per_page]
+    return rows, len(roots), {s.id: sorted(linked.get(s.id, []), key=lambda c: c.id) for s in rows}
+
+
 @router.get('/formation', response_class=HTMLResponse)
-def index(request: Request, user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+def index(request: Request, user: User = Depends(get_web_user), db: Session = Depends(get_db),
+          vue: str = Query("sessions"), page: int = Query(1, ge=1, le=100000),
+          recherche: str = Query("", max_length=150), etat: str = Query(""),
+          session_id: int | None = Query(None, ge=1)):
     if not tr.enabled():
         raise NotAuthorized()
     platform = is_platform_admin(db, user.id)
-    spaces = tr.visible_spaces(db, user.id)
-    users = []
-    members = {}
-    invitations = []
-    delegations = []
-    candidats = []
-    gestion = []
-    habilite = False
-    if platform:
-        users = list(db.scalars(select(User).where(User.is_active.is_(True), User.status == 'actif').order_by(User.full_name)))
-        users = [u for u in users if u.id != user.id and not is_platform_admin(db,u.id)]
-        invitations = list(db.execute(select(AccountRequest, TrainingInvitation).join(TrainingInvitation, TrainingInvitation.request_id==AccountRequest.id).order_by(AccountRequest.id.desc()).limit(200)))
-        for m, name in db.execute(select(TrainingMember, User.full_name).join(User, User.id == TrainingMember.user_id)):
-            members.setdefault(m.space_id, []).append((m,name))
-        delegations = tr.delegation_rows(db)
-        candidats = tr.delegation_candidates(db)
-    else:
-        habilite = tr.active_delegation(db, user.id) is not None
-        if habilite:
-            miennes = set(db.scalars(select(TrainingTrainerDelegation.id).where(TrainingTrainerDelegation.user_id == user.id)))
-            for s in tr.managed_spaces(db, user.id):
-                m = db.get(TrainingMember, (s.id, user.id), populate_existing=True)
-                lignes = []
-                if s.kind == 'group' and s.closed_at is None:
-                    lignes = list(db.execute(select(TrainingMember, User.full_name).join(User, User.id == TrainingMember.user_id).where(TrainingMember.space_id == s.id, TrainingMember.kind == 'learner', TrainingMember.revoked.is_(False)).order_by(User.full_name)))
-                gestion.append({'space': s, 'etat': tr.etats(db, s, m),
-                                'pending': tr.pending_reviews(db, s.id) if not s.draft and s.closed_at is None else 0,
-                                'members': lignes})
-            invitations = list(db.execute(select(AccountRequest, TrainingInvitation).join(TrainingInvitation, TrainingInvitation.request_id==AccountRequest.id).where(TrainingInvitation.issued_by_delegation_id.in_(miennes)).order_by(AccountRequest.id.desc()).limit(50))) if miennes else []
-    confirmed = False
-    if platform:
+    habilite = not platform and tr.active_delegation(db, user.id) is not None
+    if vue not in ("sessions", "creer", "invitations", "habilitations", "session"):
+        raise NotAuthorized()
+    if vue in ("creer", "invitations") and not (platform or habilite):
+        raise NotAuthorized()
+    if vue == "habilitations" and not platform:
+        raise NotAuthorized()
+    if etat not in ("", "ouvert", "brouillon", "cloture", "archive"):
+        raise NotAuthorized()
+    per_page = 20
+    spaces, total = [], 0
+    users, invitations, delegations, candidats, gestion = [], [], [], [], []
+    members, years, training_summary, active_learners = {}, {}, {}, {}
+    invitation_spaces = []
+    linked_cases = {}
+    if vue == "sessions":
+        if platform or habilite:
+            spaces, total = tr.visible_spaces_paginated(db, user.id, page, per_page,
+                search=recherche, state=etat, include_managed=habilite)
+        else:
+            spaces, total, linked_cases = academy_learner_directory(db, user.id, page, per_page,
+                search=recherche, state=etat)
+    if vue == "session":
+        if not session_id:
+            raise NotAuthorized()
         try:
-            confirmed = _recent(db, request, user)
-        except NotAuthorized:
-            pass
-    years = {}
-    for cid, year in db.execute(select(FiscalYear.company_id, FiscalYear.year).where(FiscalYear.company_id.in_([x.company_id for x in spaces])).order_by(FiscalYear.year)):
-        years.setdefault(cid, []).append(year)
-    active_learners = {s.id: sum(m.kind == "learner" and bool(tr.effective_roles(db, m.user_id, s.company_id)) for m, _ in members.get(s.id, [])) for s in spaces} if platform else {}
-    training_summary = {}
-    if not platform:
-        for space in spaces:
+            space = tr._space(db, session_id)
+            if not platform and not (habilite and tr.can_manage(db, user.id, space)):
+                tr.participant(db, user.id, session_id, allow_closed=True)
+                return RedirectResponse(f"/formation/{session_id}", status_code=303)
+        except tr.TrainingDenied as exc:
+            raise NotAuthorized() from exc
+        spaces = [space]
+    if platform and vue in ("creer", "session"):
+        users = [u for u in db.scalars(select(User).where(User.is_active.is_(True),
+                 User.status == 'actif').order_by(User.full_name, User.id))
+                 if u.id != user.id and not is_platform_admin(db,u.id)]
+    if vue == "session":
+        for m, name in db.execute(select(TrainingMember, User.full_name).join(
+            User, User.id == TrainingMember.user_id).where(TrainingMember.space_id == session_id).order_by(User.full_name, User.id)):
+            members.setdefault(m.space_id, []).append((m,name))
+        if habilite:
+            s = spaces[0]
+            m = db.get(TrainingMember, (s.id,user.id), populate_existing=True)
+            gestion = [{"space":s,"etat":tr.etats(db,s,m),"pending":tr.pending_reviews(db,s.id) if not s.draft and s.closed_at is None else 0,
+                        "members":[(m,n) for m,n in members.get(s.id,[]) if m.kind=="learner" and not m.revoked]}]
+        for cid, year in db.execute(select(FiscalYear.company_id,FiscalYear.year).where(
+            FiscalYear.company_id.in_([s.company_id for s in spaces])).order_by(FiscalYear.year)):
+            years.setdefault(cid,[]).append(year)
+        if platform:
+            active_learners = {s.id:sum(m.kind=="learner" and bool(tr.effective_roles(db,m.user_id,s.company_id))
+                for m,_ in members.get(s.id,[])) for s in spaces}
+    if vue == "invitations":
+        q = select(AccountRequest, TrainingInvitation).join(TrainingInvitation, TrainingInvitation.request_id==AccountRequest.id)
+        if not platform:
+            q = q.where(TrainingInvitation.issued_by_delegation_id.in_(
+                select(TrainingTrainerDelegation.id).where(TrainingTrainerDelegation.user_id==user.id)))
+        total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+        invitations = list(db.execute(q.order_by(AccountRequest.id.desc()).offset((page-1)*per_page).limit(per_page)))
+        if platform:
+            invitation_spaces = list(db.scalars(select(TrainingSpace).where(TrainingSpace.archived_at.is_(None),
+                TrainingSpace.ends_at > tr.now(),TrainingSpace.parent_group_id.is_(None)).order_by(TrainingSpace.name,TrainingSpace.id)))
+    if vue == "habilitations":
+        delegations, total = tr.delegation_rows_paginated(db, page, per_page)
+        candidats, _ = tr.delegation_candidates_paginated(db, 1, 200)
+        # Preserve access to all eligible identities in the explicit selection form.
+        if len(candidats) == 200:
+            candidats = tr.delegation_candidates(db)
+    if vue == "sessions" and not platform:
+        for s in [*spaces, *[c for cases in linked_cases.values() for c in cases]]:
             try:
-                training_summary[space.id] = tr.activity_summary(db, user.id, space.id)
+                training_summary[s.id] = tr.activity_summary(db,user.id,s.id)
             except tr.TrainingDenied:
-                continue
-        spaces = [space for space in spaces if space.id in training_summary]
-    return render(request,'training_index.html' ,user=user,title='Formation',active='formation',platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,delegations=delegations,candidats=candidats,gestion=gestion,habilite=habilite,now=tr.now(),confirmed=confirmed,years=years,formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s, m=None: tr.etats(db,s,m),droits=lambda s, ms: tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary)
+                pass  # Managed drafts and closed history remain visible without participant rights.
+    manageable = {s.id for s in spaces if platform or (habilite and tr.can_manage(db,user.id,s))}
+    return render(request,'training_index.html',user=user,title='Sessions pédagogiques',active='formation',
+        platform=platform,spaces=spaces,users=users,members=members,invitations=invitations,delegations=delegations,
+        candidats=candidats,gestion=gestion,habilite=habilite,now=tr.now(),years=years,
+        formation_days=tr.settings.formation_days,status=tr.status,etats=lambda s,m=None:tr.etats(db,s,m),
+        droits=lambda s,ms:tr.droits_effectifs(db,s,ms),active_learners=active_learners,training_summary=training_summary,
+        vue=vue,page=page,pages=max(1,(total+per_page-1)//per_page),total=total,recherche=recherche,etat=etat,
+        manageable=manageable,invitation_spaces=invitation_spaces,linked_cases=linked_cases,
+        has_program=bool(vue=="session" and db.get(TrainingSessionProgram,spaces[0].parent_group_id or spaces[0].id)))
 
 
 @router.post('/formation/espaces')
@@ -270,13 +350,13 @@ def create(request: Request, name: str=Form(...),kind: str=Form(...),owner_id: s
 @router.post('/formation/{space_id}/activer')
 def activate(space_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
     _manager(db,request,user)
-    return _mutate(db,lambda:tr.activate(db,user.id,space_id),'/formation','Formation activée.')
+    return _mutate(db,lambda:tr.activate(db,user.id,space_id),f"/formation?vue=session&session_id={space_id}",'Formation activée.')
 
 
 @router.post('/formation/{space_id}/contenu')
 def update_content(space_id:int,request:Request,description:str=Form(""),objectives:str=Form(""),user:User=Depends(get_web_user),db:Session=Depends(get_db)):
     _manager(db,request,user)
-    return _mutate(db,lambda:tr.update_content(db,user.id,space_id,description,objectives),'/formation','Paramètres pédagogiques enregistrés.')
+    return _mutate(db,lambda:tr.update_content(db,user.id,space_id,description,objectives),f"/formation?vue=session&session_id={space_id}",'Paramètres pédagogiques enregistrés.')
 
 
 @router.post('/formation/{space_id}/membres')
@@ -290,16 +370,16 @@ def enroll(request:Request,space_id:int,target_id:str=Form(""),kind:str=Form(...
         # Le délégué n'affecte que des stagiaires, par adresse exacte, dans ses propres formations.
         if target_id or kind != 'learner' or not email.strip():
             raise NotAuthorized()
-        return _mutate(db,lambda:tr.enroll(db,user.id,space_id,kind='learner',email=email.strip()),'/formation','Participant affecté.')
+        return _mutate(db,lambda:tr.enroll(db,user.id,space_id,kind='learner',email=email.strip()),f"/formation?vue=session&session_id={space_id}",'Participant affecté.')
     if not target_id:
         raise NotAuthorized()
-    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,int(target_id),kind),'/formation','Participant affecté.')
+    return _mutate(db,lambda:tr.enroll(db,user.id,space_id,int(target_id),kind),f"/formation?vue=session&session_id={space_id}",'Participant affecté.')
 
 
 @router.post('/formation/{space_id}/membres/{target_id}/revoquer')
 def revoke(request:Request,space_id:int,target_id:int,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
     _manager(db,request,user)
-    return _mutate(db,lambda:tr.revoke(db,user.id,space_id,target_id),'/formation',
+    return _mutate(db,lambda:tr.revoke(db,user.id,space_id,target_id),f"/formation?vue=session&session_id={space_id}",
                    'Accès pédagogique révoqué.', notice=lambda: _revocation_notice(db,space_id,target_id))
 
 
@@ -323,13 +403,13 @@ def grant_delegation(request:Request,user_id:str=Form(""),days:int=Form(tr.DELEG
     _sensitive(db,request,user)
     if not user_id.isascii() or not user_id.isdecimal() or len(user_id)>10:
         raise NotAuthorized()
-    return _mutate(db,lambda:tr.grant_delegation(db,user.id,int(user_id),days),'/formation','Habilitation pédagogique attribuée.')
+    return _mutate(db,lambda:tr.grant_delegation(db,user.id,int(user_id),days),'/formation?vue=habilitations','Habilitation pédagogique attribuée.')
 
 
 @router.post('/formation/habilitations/{delegation_id}/revoquer')
 def revoke_delegation(delegation_id:int,request:Request,user:User=Depends(get_web_user),db:Session=Depends(get_db)):
     _sensitive(db,request,user)
-    return _mutate(db,lambda:tr.revoke_delegation(db,user.id,delegation_id),'/formation','Habilitation pédagogique révoquée.')
+    return _mutate(db,lambda:tr.revoke_delegation(db,user.id,delegation_id),'/formation?vue=habilitations','Habilitation pédagogique révoquée.')
 
 
 @router.get('/formation/{space_id}', response_class=HTMLResponse)
@@ -376,7 +456,23 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
         learner_cases = {owner: cid for owner, cid in db.execute(select(TrainingSpace.owner_id, TrainingSpace.id).where(TrainingSpace.parent_group_id == s.id))}
     from app.services.lms import session_version
     programme_version = session_version(db, s)
-    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,programme_version=programme_version,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions),peut_gerer=tr.can_manage(db,user.id,s),pending_reviews=tr.pending_reviews(db,s.id) if m.kind=='trainer' and not s.draft else 0,cloturee=s.closed_at is not None,now=tr.now())
+    personal_cases, parent_path = [], None
+    if m.kind == "learner":
+        visible = tr.visible_spaces(db, user.id)
+        for candidate in visible:
+            if candidate.parent_group_id == s.id and candidate.owner_id == user.id:
+                try:
+                    tr.participant(db, user.id, candidate.id, "learner", allow_closed=True)
+                    personal_cases.append(candidate)
+                except tr.TrainingDenied:
+                    pass
+            elif candidate.id == s.parent_group_id and s.owner_id == user.id:
+                try:
+                    tr.participant(db, user.id, candidate.id, "learner", allow_closed=True)
+                    parent_path = candidate
+                except tr.TrainingDenied:
+                    pass
+    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,programme_version=programme_version,personal_cases=personal_cases,parent_path=parent_path,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions),peut_gerer=tr.can_manage(db,user.id,s),pending_reviews=tr.pending_reviews(db,s.id) if m.kind=='trainer' and not s.draft else 0,cloturee=s.closed_at is not None,now=tr.now())
 
 
 @router.post('/formation/{space_id}/devoirs')
@@ -422,7 +518,7 @@ def invite(request:Request,email:str=Form(...),first_name:str=Form(...),last_nam
     if space_id and (not space_id.isascii() or not space_id.isdecimal() or len(space_id)>10):
         raise NotAuthorized()
     options=dict(starts_on=starts_on,ends_on=ends_on,days=days,years=years,description=description,objectives=objectives,draft=draft) if kind=="individual" else None
-    response=_mutate(db,lambda:tr.issue_invitation(db,user.id,email,first_name,last_name,kind,int(space_id) if space_id else None,space_name or None,individual_options=options),'/formation','Invitation enregistrée ; notification mise en file.')
+    response=_mutate(db,lambda:tr.issue_invitation(db,user.id,email,first_name,last_name,kind,int(space_id) if space_id else None,space_name or None,individual_options=options),'/formation?vue=invitations','Invitation enregistrée ; notification mise en file.')
     from app.web.demandes import _chasse_postale
     _chasse_postale(db)
     return response

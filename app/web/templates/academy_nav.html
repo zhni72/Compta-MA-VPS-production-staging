@@ -1,0 +1,7 @@
+<nav class="academy-nav" aria-label="Navigation Academy">
+<a href="/lms" {% if vue=='dashboard' %}aria-current="page"{% endif %}>Vue d’ensemble</a>
+{% if platform or habilite %}<a href="/lms/catalogue" {% if vue=='catalogue' %}aria-current="page"{% endif %}>Programmes</a>{% endif %}
+<a href="/formation" {% if vue in ('sessions','session','creer') %}aria-current="page"{% endif %}>{{ 'Sessions' if platform or habilite else 'Mes formations' }}</a>
+{% if platform or habilite %}<a href="/formation?vue=invitations" {% if vue=='invitations' %}aria-current="page"{% endif %}>Invitations</a>{% endif %}
+{% if platform %}<a href="/formation?vue=habilitations" {% if vue=='habilitations' %}aria-current="page"{% endif %}>Habilitations</a><a href="/parametres/utilisateurs">Identités</a>{% endif %}
+</nav>

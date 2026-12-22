@@ -360,11 +360,18 @@ def tableau_de_bord(
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
     from app.services.workspace_admin import managed_organizations
-    from app.services.training import visible_spaces, activity_summary, TrainingDenied
+    from app.services.training import visible_spaces, activity_summary, TrainingDenied, active_delegation
     from app.models.workspace import OrganizationMembership
     assigned = accessible_company_ids(db, user.id)
     managed = managed_organizations(db, user.id)
     platform = is_platform_admin(db, user.id)
+    # DEMO only: the actual Academy dashboard is the initial pedagogical landing.
+    # A selected accounting dossier and mixed professional accounts keep their existing route.
+    if settings.is_demo and not request.cookies.get(COMPANY_COOKIE) and not managed:
+        from app.models.training import TrainingSpace
+        training_ids = set(db.scalars(select(TrainingSpace.company_id).where(TrainingSpace.company_id.in_(assigned))))
+        if assigned <= training_ids and (platform or active_delegation(db,user.id) is not None or visible_spaces(db,user.id)):
+            return RedirectResponse("/lms",status_code=303)
     if not assigned and (managed or platform):
         ids = [o.id for o in managed]
         companies = list(db.scalars(select(Company).where(Company.organization_id.in_(ids))))

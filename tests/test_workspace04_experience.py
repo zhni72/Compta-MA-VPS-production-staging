@@ -93,7 +93,7 @@ def test_archived_training_counter_zero(db,client,ctx):
     tr.enroll(db,admin.id,group.id,learner.id,'learner')
     tr.archive(db,admin.id,group.id)
     signed_in(db,client,admin)
-    r=client.get('/formation')
+    r=client.get(f'/formation?vue=session&session_id={group.id}')
     assert r.status_code==200 and 'Stagiaires avec accès actif : 0' in r.text
 
 

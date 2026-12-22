@@ -41,8 +41,13 @@
 </article>
 {% endmacro %}
 {% block content %}
-{% if programme_version %}<p><a class="btn" href="/lms/sessions/{{ space.id }}">Supports pédagogiques · version {{ programme_version.version_number }}</a></p>{% endif %}
-<div class="tp-training">
+<div class="tp-training academy-page">
+<nav class="academy-nav" aria-label="Parcours de formation">
+<a href="/formation">Mes formations</a>
+{% if parent_path %}<a href="/formation/{{ parent_path.id }}">Formation collective</a>{% endif %}
+{% if programme_version %}<a href="/lms/sessions/{{ space.id }}">Supports pédagogiques · version {{ programme_version.version_number }}</a>{% endif %}
+<a href="{{ '/formation/' ~ space.id }}" aria-current="page">{{ "Dossier individuel" if parent_path else "Devoirs et résultats" }}</a>
+</nav>
 <div class="page-head ws-hero">
   <div><div class="breadcrumb"><a href="/formation">Mes espaces de formation</a> &middot; FOR-{{ '%06d'|format(space.id) }}</div>
     {% set etat = etats(space, member) %}
@@ -55,6 +60,9 @@
     <button type="submit" class="btn btn-primary">Ouvrir le dossier comptable de formation</button>
   </form>{% endif %}
 </div>
+{% if personal_cases %}<section class="academy-panel academy-path-panel"><h2>Mon dossier comptable individuel</h2>
+{% for case in personal_cases %}<div class="academy-session"><div class="academy-session-text"><strong>FOR-{{ "%06d"|format(case.id) }}</strong><small>Accès à mes travaux et écritures dans mon dossier fictif</small></div><a class="btn btn-primary" href="/formation/{{ case.id }}">Ouvrir mon dossier</a></div>{% endfor %}
+</section>{% endif %}
 {% if cloturee %}<div class="card"><p class="tp-warning" role="status"><strong>Formation clôturée</strong> — consultation seule : devoirs, résultats et preuves restent lisibles, aucune nouvelle remise ni correction n'est possible.</p></div>{% endif %}
 {% set total_submissions = submissions.values() | map('length') | sum %}
 <div class="grid cols-3 ws-kpi-grid" aria-label="Suivi pédagogique">

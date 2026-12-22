@@ -22,7 +22,7 @@
   <div class="kpi"><div class="label">MFA enrôlée</div><div class="value">{{ mfa_total }}</div><div class="hint">Second facteur actif</div></div>
 </div>
 
-{% if can_web_action(user, "admin") %}
+{% if can_web_action(user, "admin") and not is_demo %}
 <div class="card ws-confirm-card{% if confirmation_until %} ws-confirm-active{% endif %}">
   <header><span>Confirmation des opérations sensibles</span></header>
   <div class="body">

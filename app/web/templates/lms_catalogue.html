@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-head ws-hero"><div><h1>Catalogue pédagogique</h1><p>{{ total }} programme(s)</p></div><a class="btn" href="/formation">Mes formations</a></div>
-<section class="card">
-<form method="get" action="/lms/catalogue"><label for="search">Rechercher un programme</label><input id="search" type="search" name="search" value="{{ search }}" maxlength="150"><input type="hidden" name="par_page" value="{{ par_page }}"><button class="btn">Rechercher</button></form>
-{% for p in programmes %}<article class="ws-member"><h2><a href="/lms/programmes/{{ p.id }}">{{ p.name }}</a></h2><p>{{ p.description }}</p></article>{% else %}<p>Aucun programme correspondant.</p>{% endfor %}
-<nav aria-label="Pages du catalogue">{% if page > 1 %}<a class="btn" href="?page={{ page-1 }}&amp;par_page={{ par_page }}&amp;search={{ search|urlencode }}">Précédente</a>{% endif %} Page {{ page }} / {{ pages }} {% if page < pages %}<a class="btn" href="?page={{ page+1 }}&amp;par_page={{ par_page }}&amp;search={{ search|urlencode }}">Suivante</a>{% endif %}</nav>
+<div class="academy-page">{% include "academy_nav.html" %}
+<header class="academy-heading"><div><h1>Catalogue pédagogique</h1><p>{{ total }} programme(s)</p></div>{% if platform %}<a class="btn btn-primary" href="#nouveau-programme">Créer un programme</a>{% endif %}</header>
+<section class="academy-panel">
+<form class="academy-filter" method="get" action="/lms/catalogue"><label for="search">Rechercher un programme<input id="search" type="search" name="search" value="{{ search }}" maxlength="150" placeholder="Nom du programme"></label><input type="hidden" name="par_page" value="{{ par_page }}"><button class="btn">Rechercher</button></form>
+{% for p in programmes %}<article class="academy-session"><div class="academy-session-text"><strong>{{ p.name }}</strong>{% if p.description %}<small>{{ p.description }}</small>{% endif %}</div><a class="btn btn-small" href="/lms/programmes/{{ p.id }}">Consulter le programme</a></article>{% else %}<p>Aucun programme correspondant.</p>{% endfor %}
+<nav class="academy-pagination" aria-label="Pages du catalogue">{% if page > 1 %}<a class="btn" href="?page={{ page-1 }}&amp;par_page={{ par_page }}&amp;search={{ search|urlencode }}">Précédente</a>{% endif %} Page {{ page }} / {{ pages }} {% if page < pages %}<a class="btn" href="?page={{ page+1 }}&amp;par_page={{ par_page }}&amp;search={{ search|urlencode }}">Suivante</a>{% endif %}</nav>
 </section>
-{% if platform %}<section class="card"><details><summary>Créer un programme</summary><form method="post" action="/lms/programmes"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Nom <input name="name" required maxlength="150"></label><label>Description <textarea name="description" maxlength="4000"></textarea></label><label>Objectifs <textarea name="objectives" maxlength="4000"></textarea></label><button class="btn">Créer</button></form></details></section>{% endif %}
+{% if platform %}<section id="nouveau-programme" class="card academy-detail"><h2>Créer un programme</h2><form method="post" action="/lms/programmes"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Nom <input name="name" required maxlength="150"></label><label>Description <textarea name="description" maxlength="4000"></textarea></label><label>Objectifs <textarea name="objectives" maxlength="4000"></textarea></label><button class="btn">Créer</button></form></section>{% endif %}
+</div>
 {% endblock %}

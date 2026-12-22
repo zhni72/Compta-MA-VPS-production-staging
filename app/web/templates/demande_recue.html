@@ -6,8 +6,9 @@
   <title>Demande reçue — {{ app_name }}</title>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/workspace04.css">
+{% if is_demo %}<link rel="stylesheet" href="/static/css/academy-auth.css">{% endif %}
 </head>
-<body>
+<body{% if is_demo %} class="academy-auth-support"{% endif %}>
 <div class="login-page">
   <div class="login-card">
     <header>

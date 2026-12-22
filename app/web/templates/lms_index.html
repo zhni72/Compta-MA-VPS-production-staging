@@ -1,8 +1,26 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-head ws-hero"><div><h1>LACOMPTA Academy</h1><p>Programmes de formation et travaux pratiques comptables en environnement fictif.</p></div></div>
-<div class="grid cols-2">
-{% if platform or delegation %}<a class="card ws-action" href="/lms/catalogue"><strong>Catalogue pédagogique</strong><span>Programmes, versions et création de sessions</span></a>{% endif %}
-<a class="card ws-action" href="/formation"><strong>{{ 'Gestion des formations' if platform or delegation else 'Mes formations' }}</strong><span>Participants, exercices, devoirs et évaluations</span></a>
+<div class="academy-page">
+{% include "academy_nav.html" %}
+<header class="academy-heading">
+<div><p class="academy-eyebrow">LACOMPTA Academy</p><h1>{{ "Pilotage pédagogique" if platform else ("Mon espace formateur" if trainer_view else "Mon espace de formation") }}</h1><p>{{ "Suivez les sessions et gérez les accès." if platform else ("Gérez vos formations et suivez les travaux." if trainer_view else "Retrouvez vos formations, devoirs et résultats.") }}</p></div>
+{% if platform or habilite %}<a class="btn btn-primary" href="/formation?vue=creer">Nouvelle session</a>{% endif %}
+</header>
+<div class="academy-kpis">
+<div class="academy-kpi academy-feature"><span>{{ "Espaces enregistrés" if platform else ("Mes espaces pédagogiques" if trainer_view else "Mes formations") }}</span><strong>{{ total }}</strong><a href="/formation">{{ "Voir les sessions" if platform or trainer_view else "Voir mes formations" }} →</a></div>
+<div class="academy-kpi"><span>{{ "Espaces dans leurs dates actives" if platform or trainer_view else "Formations dans leurs dates actives" }}</span><strong>{{ active_count }}</strong><a href="/formation?etat=ouvert">Consulter →</a></div>
+{% if programs is not none %}<div class="academy-kpi"><span>{{ "Programmes" if platform else "Programmes publiés" }}</span><strong>{{ programs }}</strong><a href="/lms/catalogue">Catalogue pédagogique →</a></div>{% else %}<div class="academy-kpi"><span>Travaux à traiter · formations récentes</span><strong>{{ summaries.values()|sum(attribute='pending') }}</strong><a href="/formation">Voir mes activités →</a></div>{% endif %}
+{% if platform %}<div class="academy-kpi"><span>Devoirs à corriger</span><strong>{{ pending_admin }}</strong><small>Hors archives et clôtures</small><a href="/formation">Consulter les sessions →</a></div>{% endif %}
+{% if trainer_view and programs is not none %}<div class="academy-kpi"><span>À corriger · espaces récents</span><strong>{{ summaries.values()|selectattr("kind","equalto","trainer")|sum(attribute="pending") }}</strong><a href="/formation">Voir les devoirs →</a></div>{% endif %}
+</div>
+<div class="academy-main-grid">
+<section class="academy-panel"><div class="academy-section-head"><h2>{{ "Derniers espaces" if platform else ("Mes espaces récents" if trainer_view else "Mes formations récentes") }}</h2><a href="/formation">{{ "Toutes les sessions" if platform or trainer_view else "Toutes mes formations" }} →</a></div>
+{% for s in rows %}{% set e=etats(s) %}{% set a=summaries.get(s.id) %}
+<article class="academy-session"><div class="academy-session-icon" aria-hidden="true">{{ "C" if s.kind=="group" else "I" }}</div><div class="academy-session-text"><strong>{{ s.name }}</strong><small>FOR-{{ "%06d"|format(s.id) }} · Jusqu'au {{ s.ends_at.strftime("%d/%m/%Y") }} UTC</small>{% if a %}<small>{{ a.pending }} {{ "à corriger" if a.kind=="trainer" else "à remettre" }} · {{ a.reviewed }} évalué(s)</small>{% endif %}</div><span class="academy-status {{ "is-open" if e.operationnel=="ouvert" else "" }}">{{ e.operationnel_label }}</span><a class="btn btn-small" href="{{ '/formation?vue=session&session_id=' ~ s.id if s.id in manageable else '/formation/' ~ s.id }}">{{ "Gérer" if s.id in manageable else "Ouvrir" }}</a>{% for child in linked_cases.get(s.id, []) %}<div class="academy-linked-case"><span>Mon dossier individuel · FOR-{{ "%06d"|format(child.id) }} <small>{{ etats(child).operationnel_label }}{% set ca=summaries.get(child.id) %}{% if ca %} · {{ ca.pending }} à remettre · {{ ca.reviewed }} évalué(s){% endif %}</small></span><a class="btn btn-small" href="/formation/{{ child.id }}">Accéder au dossier</a></div>{% endfor %}</article>
+{% else %}<div class="academy-empty"><h3>Aucune session</h3><p>{{ "Créez votre première session depuis un programme ou un dossier fictif vierge." if platform or habilite else "Vos formations seront visibles ici dès l’ouverture de votre accès." }}</p></div>{% endfor %}</section>
+<aside class="academy-panel"><h2>Accès rapides</h2><div class="academy-links">
+{% if platform or habilite %}<a href="/lms/catalogue"><strong>Catalogue pédagogique</strong><small>Programmes, versions et modules</small></a><a href="/formation?vue=invitations"><strong>Invitations</strong><small>Suivre les inscriptions et les invitations</small></a>{% endif %}
+{% if platform %}<a href="/formation?vue=habilitations"><strong>Habilitations</strong><small>Gérer les délégations des formateurs</small></a><a href="/parametres/utilisateurs"><strong>Identités et accès</strong><small>Comptes, profils et sécurité</small></a><a href="/formation?etat=archive"><strong>Archives</strong><small>Historique des formations</small></a>{% else %}<a href="/formation"><strong>{{ "Devoirs et corrections" if trainer_view else "Mes formations" }}</strong><small>{{ "Suivre les remises et les évaluations" if trainer_view else "Accéder aux devoirs et aux résultats" }}</small></a><a href="/mon-compte"><strong>Mon profil</strong><small>Informations de mon compte</small></a>{% endif %}
+</div></aside></div>
 </div>
 {% endblock %}

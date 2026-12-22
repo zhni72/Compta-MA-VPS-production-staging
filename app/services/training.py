@@ -654,16 +654,49 @@ def visible_spaces(db, actor_id):
     return [s for s in spaces if _open(s) and effective_roles(db, actor_id, s.company_id)]
 
 
-def visible_spaces_paginated(db, actor_id, page: int = 1, par_page: int = 50):
+def visible_spaces_paginated(db, actor_id, page: int = 1, par_page: int = 50, *, search="", state="", include_managed=False):
+    """Filter before counting; preserve the existing effective-role authority."""
     if not enabled() or _identity(db, actor_id) is None:
         return [], 0
     page, par_page = max(1, page), max(1, min(par_page, 200))
+    moment = now()
+    term = search.strip()[:150]
     if is_platform_admin(db, actor_id):
         q = select(TrainingSpace)
+        if term:
+            ref = term.upper().removeprefix("FOR-")
+            match = TrainingSpace.name.icontains(term, autoescape=True) | select(TrainingMember.space_id).join(
+                User,User.id==TrainingMember.user_id).where(TrainingMember.space_id==TrainingSpace.id,
+                User.full_name.icontains(term,autoescape=True)).exists()
+            if ref.isascii() and ref.isdecimal() and len(ref) <= 9:
+                match = match | (TrainingSpace.id == int(ref))
+                if len(ref)==4:
+                    match = match | select(FiscalYear.id).where(FiscalYear.company_id==TrainingSpace.company_id,
+                        FiscalYear.year==int(ref)).exists()
+            q = q.where(match)
+        if state == "archive":
+            q = q.where(TrainingSpace.archived_at.is_not(None))
+        elif state == "brouillon":
+            q = q.where(TrainingSpace.archived_at.is_(None), TrainingSpace.draft.is_(True))
+        elif state == "ouvert":
+            q = q.where(TrainingSpace.archived_at.is_(None), TrainingSpace.closed_at.is_(None),
+                        TrainingSpace.draft.is_(False), TrainingSpace.starts_at <= moment, TrainingSpace.ends_at > moment)
+        elif state == "cloture":
+            q = q.where(TrainingSpace.archived_at.is_(None), TrainingSpace.closed_at.is_not(None))
         total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-        return list(db.scalars(q.order_by(TrainingSpace.id).offset((page-1)*par_page).limit(par_page))), total
-    # Autorité existante préservée; optimisation SQL des droits complexes à qualifier séparément.
-    rows = sorted(visible_spaces(db, actor_id), key=lambda s: s.id)
+        return list(db.scalars(q.order_by(TrainingSpace.id.desc()).offset((page-1)*par_page).limit(par_page))), total
+    rows = {s.id: s for s in visible_spaces(db, actor_id)}
+    if include_managed and active_delegation(db, actor_id) is not None:
+        rows.update({s.id: s for s in managed_spaces(db, actor_id) if can_manage(db, actor_id, s)})
+    rows = sorted(rows.values(), key=lambda s: s.id, reverse=True)
+    if term:
+        rows = [s for s in rows if term.casefold() in s.name.casefold() or term.casefold() in f"for-{s.id:06d}"]
+    if state:
+        rows = [s for s in rows if (
+            (state == "archive" and s.archived_at is not None) or
+            (state == "brouillon" and s.archived_at is None and s.draft) or
+            (state == "ouvert" and _open(s) and s.closed_at is None) or
+            (state == "cloture" and s.archived_at is None and s.closed_at is not None))]
     return rows[(page-1)*par_page:page*par_page], len(rows)
 
 

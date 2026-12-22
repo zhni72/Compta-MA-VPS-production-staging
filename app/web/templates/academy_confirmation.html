@@ -1,0 +1,12 @@
+<dialog id="academy-confirmation" class="academy-dialog" aria-labelledby="academy-confirm-title" aria-describedby="academy-confirm-action">
+<form method="post" action="/formation/confirmation" id="academy-confirm-form">
+<h2 id="academy-confirm-title">Confirmer cette opération</h2>
+<p id="academy-confirm-action"></p>
+<p>Une preuve récente est nécessaire pour cette action sensible.</p>
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Votre mot de passe<input type="password" name="reauth_password" autocomplete="current-password" required></label>
+<label>Code TOTP<input name="reauth_code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+<p id="academy-confirm-error" role="alert" hidden></p>
+<div class="academy-dialog-actions"><button type="button" class="btn" id="academy-cancel">Annuler</button><button type="submit" class="btn btn-primary">Confirmer et continuer</button></div>
+</form></dialog>
+<noscript><p class="alert alert-warning">JavaScript est nécessaire à la confirmation contextuelle. Les opérations sensibles restent protégées côté serveur.</p></noscript>

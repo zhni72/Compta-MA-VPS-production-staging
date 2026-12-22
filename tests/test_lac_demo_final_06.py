@@ -346,8 +346,8 @@ def test_interface_delegue_cloisonnee_et_protegee(client, db: Session, monde: di
     # Le délégué ne reçoit ni l'administration des habilitations ni le répertoire global.
     page = client.get("/formation")
     assert page.status_code == 200, page.text
-    assert "Mes formations (habilitation formateur)" in page.text
-    assert "Créer ma formation" in page.text
+    assert "Nouvelle session" in page.text
+    assert "Créer ma formation" in client.get("/formation?vue=creer").text
     for reserve in ("Habilitations pédagogiques", "Répertoire des formations", "Créer un espace pédagogique"):
         assert reserve not in page.text, reserve
     # Création dans son propre périmètre : il devient formateur responsable.
@@ -478,7 +478,7 @@ def test_administration_plateforme_habilitations_et_cloture(client, db: Session,
     assert db.scalar(select(TrainingTrainerDelegation.id).where(TrainingTrainerDelegation.user_id == autre_id)) is None
     # Avec second facteur et confirmation : attribution puis révocation par l'administration.
     _confirmer_admin(db, client, admin)
-    page = client.get("/formation")
+    page = client.get("/formation?vue=habilitations")
     assert page.status_code == 200 and "Habilitations pédagogiques" in page.text
     r = client.post("/formation/habilitations", data={"user_id": str(autre_id), "days": "10"},
                     follow_redirects=False)
@@ -486,7 +486,7 @@ def test_administration_plateforme_habilitations_et_cloture(client, db: Session,
     ligne = db.scalar(select(TrainingTrainerDelegation).where(TrainingTrainerDelegation.user_id == autre_id))
     assert ligne is not None and ligne.granted_by == admin.id and ligne.revoked_at is None
     assert tr.active_delegation(db, autre_id).id == ligne.id
-    assert "AutreFormateur06" in client.get("/formation").text
+    assert "AutreFormateur06" in client.get("/formation?vue=habilitations").text
     r = client.post(f"/formation/habilitations/{ligne.id}/revoquer", follow_redirects=False)
     assert r.status_code == 303, r.text
     assert db.get(TrainingTrainerDelegation, ligne.id, populate_existing=True).revoked_at is not None
