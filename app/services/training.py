@@ -6,7 +6,7 @@ import json
 from sqlalchemy import select, func
 from app.core.config import settings
 from app.core.audit import log_action
-from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, is_platform_admin
+from app.core.workspace_policy import _identity, _grant_company_roles, effective_roles, any_effective_roles, is_platform_admin
 from app.db.seed import create_company, get_or_create_fiscal_year
 from app.models import Company, User, PlatformAdminAssignment, FiscalYear, Entry
 from app.models.training import (TrainingSpace, TrainingMember, TrainingTask, TrainingSubmission,
@@ -134,6 +134,7 @@ def grant_delegation(db, actor_id, user_id, days=DELEGATION_DEFAULT_DAYS):
     _require(type(days) is int and 1 <= days <= DELEGATION_MAX_DAYS)
     _target(db, actor_id, user_id)
     db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    _require(db.scalar(_delegation_candidates_query().where(User.id == user_id)) is not None)
     _require(_delegation_row(db, user_id, lock=True) is None)
     moment = now()
     row = TrainingTrainerDelegation(user_id=user_id, granted_by=actor_id, granted_at=moment,
@@ -186,12 +187,60 @@ def delegation_rows(db):
     return result
 
 
+def delegation_rows_paginated(db, page: int = 1, par_page: int = 50):
+    """Historique lisible des habilitations, paginé côté serveur (bornage des requêtes SQL)."""
+    base = select(TrainingTrainerDelegation, User).join(User, User.id == TrainingTrainerDelegation.user_id).order_by(TrainingTrainerDelegation.id.desc())
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    page = max(1, int(page))
+    par_page = max(1, min(int(par_page), 200))
+    offset = (page - 1) * par_page
+    rows = list(db.execute(base.offset(offset).limit(par_page)))
+    moment = now()
+    result = []
+    for row, identity in rows:
+        if row.revoked_at is not None:
+            state = 'révoquée'
+        elif row.expires_at <= moment:
+            state = 'expirée'
+        elif _identity(db, row.user_id) is None:
+            state = 'suspendue (identité inactive)'
+        elif not enabled():
+            state = 'inactive (environnement non qualifié)'
+        else:
+            state = 'active'
+        result.append((row, identity.full_name, identity.email, state))
+    return result, total
+
+
+def _delegation_candidates_query():
+    # Ne pas confondre COMPTABLE pédagogique et habilitation sur un dossier métier.
+    from app.models import Role
+    from app.models.workspace import CompanyRoleAssignment, OrganizationMembership
+    metier = select(CompanyRoleAssignment.user_id).join(
+        Role, Role.id == CompanyRoleAssignment.role_id).join(
+        Company, (Company.id == CompanyRoleAssignment.company_id) & (Company.organization_id == CompanyRoleAssignment.organization_id)).join(
+        Organization, Organization.id == Company.organization_id).join(
+        OrganizationMembership, (OrganizationMembership.organization_id == CompanyRoleAssignment.organization_id) &
+            (OrganizationMembership.user_id == CompanyRoleAssignment.user_id)).where(
+        Role.code != "LECTEUR", Company.is_active.is_(True), Organization.is_active.is_(True),
+        OrganizationMembership.is_active.is_(True),
+        ~select(TrainingSpace.id).where(TrainingSpace.company_id == Company.id).exists())
+    return select(User).where(User.is_active.is_(True), User.status == 'actif', User.is_superadmin.is_(False),
+        (User.expires_at.is_(None) | (User.expires_at > now())),
+        (User.created_via_request_id.is_(None) | User.email_verified_at.is_not(None)),
+        ~User.id.in_(select(PlatformAdminAssignment.user_id)), ~User.id.in_(metier))
+
+
 def delegation_candidates(db):
-    """Identités actives non administratives, sur décision explicite de l'administrateur."""
-    rows = list(db.scalars(select(User).where(
-        User.is_active.is_(True), User.status == 'actif').order_by(User.full_name)))
-    return [(u.id, u.full_name, u.email) for u in rows
-            if not u.is_superadmin and _identity(db, u.id) is not None and not is_platform_admin(db, u.id)]
+    return [(u.id, u.full_name, u.email) for u in db.scalars(_delegation_candidates_query().order_by(User.full_name, User.id))]
+
+
+def delegation_candidates_paginated(db, page: int = 1, par_page: int = 50):
+    page, par_page = max(1,page), max(1,min(par_page,200))
+    q = _delegation_candidates_query()
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    rows = db.scalars(q.order_by(User.full_name, User.id).offset((page-1)*par_page).limit(par_page))
+    return [(u.id,u.full_name,u.email) for u in rows],total
 
 
 def _open(space):
@@ -371,6 +420,8 @@ def create_space(db, actor_id, name, kind, owner_id=None, *, trainer_id=None, op
     if owner_id is not None:
         _target(db, actor_id, owner_id)
     options = options or parameters()
+    if kind == "group" and options["max_learners"] is None:
+        options["max_learners"] = settings.default_formation_capacity
     _require(kind == "group" or options["max_learners"] is None)
     if trainer_id is not None:
         _target(db, actor_id, trainer_id)
@@ -603,6 +654,19 @@ def visible_spaces(db, actor_id):
     return [s for s in spaces if _open(s) and effective_roles(db, actor_id, s.company_id)]
 
 
+def visible_spaces_paginated(db, actor_id, page: int = 1, par_page: int = 50):
+    if not enabled() or _identity(db, actor_id) is None:
+        return [], 0
+    page, par_page = max(1, page), max(1, min(par_page, 200))
+    if is_platform_admin(db, actor_id):
+        q = select(TrainingSpace)
+        total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+        return list(db.scalars(q.order_by(TrainingSpace.id).offset((page-1)*par_page).limit(par_page))), total
+    # Autorité existante préservée; optimisation SQL des droits complexes à qualifier séparément.
+    rows = sorted(visible_spaces(db, actor_id), key=lambda s: s.id)
+    return rows[(page-1)*par_page:page*par_page], len(rows)
+
+
 def add_task(db, actor_id, space_id, title, instructions, work_type="text", fiscal_year=None):
     s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
     _require(work_type in ('text', 'entry'))
@@ -686,6 +750,7 @@ def submit(db, actor_id, space_id, task_id, answer, entry_ids=()):
 
 def review(db, actor_id, space_id, task_id, user_id, score, feedback):
     s, _ = participant(db, actor_id, space_id, 'trainer', lock=True)
+    _require(s.responsible_trainer_id == actor_id)
     task = _task(db, s, task_id)
     sub = db.get(TrainingSubmission, (task_id, user_id), populate_existing=True)
     _require(sub is not None and sub.reviewed_at is None and isinstance(score, int) and 0 <= score <= 20)

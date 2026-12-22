@@ -41,6 +41,7 @@
 </article>
 {% endmacro %}
 {% block content %}
+{% if programme_version %}<p><a class="btn" href="/lms/sessions/{{ space.id }}">Supports pédagogiques · version {{ programme_version.version_number }}</a></p>{% endif %}
 <div class="tp-training">
 <div class="page-head ws-hero">
   <div><div class="breadcrumb"><a href="/formation">Mes espaces de formation</a> &middot; FOR-{{ '%06d'|format(space.id) }}</div>

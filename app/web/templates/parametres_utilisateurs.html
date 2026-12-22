@@ -5,7 +5,7 @@
   <div>
     <h1>Utilisateurs &amp; rôles</h1>
     <div class="breadcrumb">
-      <a href="/">Accueil</a> &middot; Paramètres &middot; {{ utilisateurs | length }} utilisateur(s)
+      <a href="/">Accueil</a> &middot; Paramètres &middot; {{ total_filtre }} utilisateur(s)
     </div>
   </div>
   <div class="actions">
@@ -16,10 +16,10 @@
 </div>
 
 <div class="grid cols-4 ws-kpi-grid" aria-label="Synthèse des comptes">
-  <div class="kpi"><div class="label">Comptes</div><div class="value">{{ utilisateurs|length }}</div><div class="hint">Annuaire complet</div></div>
+  <div class="kpi"><div class="label">Comptes</div><div class="value">{{ total_comptes }}</div><div class="hint">Annuaire complet</div></div>
   <div class="kpi"><div class="label">Actifs</div><div class="value">{{ compte_etats.get('actif', 0) }}</div><div class="hint">Accès opérationnel</div></div>
   <div class="kpi{% if compte_etats.get('suspendu', 0) %} negative{% endif %}"><div class="label">Suspendus</div><div class="value">{{ compte_etats.get('suspendu', 0) }}</div><div class="hint">Sessions fermées</div></div>
-  <div class="kpi"><div class="label">MFA enrôlée</div><div class="value">{{ mfa_actifs|length }}</div><div class="hint">Second facteur actif</div></div>
+  <div class="kpi"><div class="label">MFA enrôlée</div><div class="value">{{ mfa_total }}</div><div class="hint">Second facteur actif</div></div>
 </div>
 
 {% if can_web_action(user, "admin") %}
@@ -56,7 +56,7 @@
 {% if endpoint=='echeance' %}<label>Dernier jour d’accès (UTC) <input type="date" name="echeance" required></label>{% endif %}
 {% if endpoint in ('prolonger','echeance') and u.id in ordinary_deadline_ids %}<p class="field-help">Confirmez la nouvelle échéance.</p>{% elif confirmation_until %}<p class="field-help" role="status">Confirmation de session active jusqu’à {{ confirmation_until.strftime('%d/%m/%Y %H:%M:%S') }} UTC — aucune ressaisie nécessaire pour cette opération.</p>{% else %}{{ proof(endpoint) }}{% endif %}<button type="submit" class="{{ css }}">Confirmer : {{ label }}</button></form></details>
 {% endmacro %}
-<div class="ws-filter"><div class="ws-filter-row"><div><label for="user-search">Rechercher une identité</label><input id="user-search" type="search" data-filter="iam-user" placeholder="Nom, adresse e-mail, fonction ou statut"></div><div><label for="user-state">État du compte</label><select id="user-state" data-filter-state="iam-user"><option value="">Tous les états</option><option value="actif">Actif</option><option value="suspendu">Suspendu</option><option value="expire">Expiré</option><option value="inactif">Inactif</option><option value="non_verifie">E-mail non vérifié</option></select></div></div><p class="ws-filter-result" data-filter-result="iam-user" role="status"></p></div>
+<form class="ws-filter" method="get" action="/parametres/utilisateurs"><label for="user-search">Rechercher une identité</label><input id="user-search" type="search" name="recherche" value="{{ recherche }}" placeholder="Nom ou adresse e-mail"><label for="user-state">État du compte</label><select id="user-state" name="etat">{% for val, label in [('', 'Tous les états'), ('actif','Actif'), ('suspendu','Suspendu'), ('expire','Expiré'), ('inactif','Inactif'), ('non_verifie','E-mail non vérifié'), ('revoque','Révoqué')] %}<option value="{{ val }}" {% if etat_filtre == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button class="btn">Rechercher</button></form>
 <div class="card"><header><span>Comptes existants — fonctions et accès effectifs</span></header><div class="body tight table-wrap">
 <table class="data"><thead><tr><th>Identité</th><th>Fonctions et habilitations</th><th>Statut du compte</th><th>Sécurité</th><th>Échéance UTC</th><th>Gestion</th></tr></thead><tbody>
 {% for u in utilisateurs %}{% set v=identity_views[u.id] %}<tr class="iam-user" data-filter-state="{{ v.state }}" data-filter-text="{{ u.full_name }} {{ u.email }} {{ v.label }} {{ v.state_label }} {{ v.functions|join(' ') }} {{ v.roles|join(' ') }} {{ 'MFA enrôlée' if u.id in mfa_actifs else 'MFA non enrôlée' }}">
@@ -66,13 +66,13 @@
 <td class="date-cell">{{ u.expires_at.strftime('%d/%m/%Y %H:%M') if u.expires_at else 'Sans échéance' }}</td>
 <td>{% if u.id != user.id and (not u.is_superadmin or user.is_superadmin) and can_web_action(user,'admin') %}
 <a class="btn btn-small" href="/parametres/utilisateurs/{{ u.id }}/sessions">Consulter les sessions</a>
-<details class="ws-fold"><summary>Fiche du compte</summary><dl class="ws-fiche"><dt>Identité</dt><dd>{{ u.full_name }} — {{ u.email }} (ID {{ u.id }})</dd><dt>Statut</dt><dd>{{ v.state_label }}</dd><dt>Fonctions</dt><dd>{{ v.functions|join(' · ') or '—' }}</dd><dt>Rôles effectifs</dt><dd>{{ v.roles|join(' · ') or '—' }}</dd><dt>Second facteur</dt><dd>{{ 'MFA enrôlée' if u.id in mfa_actifs else 'MFA non enrôlée' }}</dd><dt>E-mail</dt><dd>{{ 'Vérifié' if u.email_verified_at else 'Non vérifié' }}</dd><dt>Échéance (UTC)</dt><dd>{{ u.expires_at.strftime('%d/%m/%Y %H:%M') if u.expires_at else 'Sans échéance' }}</dd></dl></details>
+{% if is_demo %}<a class="btn btn-small" href="/parametres/utilisateurs/{{ u.id }}/profil">Fiche du compte</a>{% endif %}
 <details class="ws-fold"><summary>Gérer le compte</summary>
 {% if v.state=='actif' %}{{ cycle(u,'suspendre','Suspendre le compte','btn btn-danger') }}{% if u.id not in platform_identity_ids %}{{ cycle(u,'expirer','Expirer le compte','btn btn-danger') }}{% if u.expires_at %}{{ cycle(u,'prolonger','Prolonger l’échéance') }}{% endif %}{{ cycle(u,'echeance','Définir une échéance') }}{% endif %}
 {% elif v.state=='suspendu' and u.is_active %}{{ cycle(u,'activer','Réactiver le compte') }}{% else %}<p>Compte non éligible à une réactivation ordinaire. Contacter l’assistance.</p>{% endif %}
 {{ cycle(u,'revoquer-sessions','Révoquer toutes les sessions','btn btn-danger') }}
 <details class="ws-fold"><summary>Réinitialiser la MFA</summary><form method="post" action="/parametres/utilisateurs/{{ u.id }}/reinitialiser-mfa"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Révoque le second facteur et les sessions, puis délivre une autorisation de ré-enrôlement à usage unique.</p>{{ proof('mfa',true) }}<button type="submit" class="btn btn-danger">Confirmer la réinitialisation MFA</button></form></details>
-</details>{% else %}<span class="field-help">{{ 'Votre compte' if u.id==user.id else 'Compte protégé' }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>
+</details>{% else %}<span class="field-help">{{ 'Votre compte' if u.id==user.id else 'Compte protégé' }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% if not utilisateurs %}<p>Aucun compte correspondant.</p>{% endif %}<nav aria-label="Pages des utilisateurs">{% if page > 1 %}<a class="btn" href="?page={{ page-1 }}&amp;recherche={{ recherche|urlencode }}&amp;etat={{ etat_filtre|urlencode }}">Précédente</a>{% endif %} Page {{ page }} / {{ pages }} {% if page < pages %}<a class="btn" href="?page={{ page+1 }}&amp;recherche={{ recherche|urlencode }}&amp;etat={{ etat_filtre|urlencode }}">Suivante</a>{% endif %}</nav></div></div>
 
 <div class="grid cols-2">
   <div class="card">
@@ -93,8 +93,8 @@
           </div>
         </div>
         <div style="margin-top:12px">
-          <label for="password" class="required">Mot de passe (15 caractères minimum — phrase de passe recommandée)</label>
-          <input type="password" id="password" name="password" required minlength="15"
+          <label for="password" class="required">Mot de passe ({{ password_min_length }} caractères minimum — phrase de passe recommandée)</label>
+          <input type="password" id="password" name="password" required minlength="{{ password_min_length }}"
                  autocomplete="new-password">
           <div class="field-help">Hachage Argon2id : aucun mot de passe n'est stocké en clair.</div>
         </div>

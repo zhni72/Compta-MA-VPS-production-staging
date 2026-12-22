@@ -397,6 +397,27 @@ def page_oublie(request: Request):
     return render(request, "mot_de_passe_oublie.html", title="Mot de passe oublié")
 
 
+def queue_password_reset(db: Session, user: User):
+    """Émet le lien unique, sous verrou du compte détenu par l'appelant."""
+    # Invalidation des jetons précédents, puis émission unique.
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.user_id == user.id,
+        PasswordResetToken.used_at.is_(None),
+    ).delete()
+    jeton = parcours.new_token()
+    db.add(PasswordResetToken(
+        user_id=user.id,
+        token_hash=parcours.token_hash(jeton),
+        expires_at=_utcnow() + timedelta(minutes=settings.password_reset_minutes),
+    ))
+    objet, texte, html = mail_content.reinitialisation(
+        user.full_name.split(" ")[0], jeton
+    )
+    queue_email(db, to_email=user.email, subject=objet, body_text=texte,
+                body_html=html, kind="reset",
+                dedupe_key=f"reset-{user.id}-{jeton[:12]}")
+
+
 @router.post("/mot-de-passe-oublie", response_class=HTMLResponse)
 def demander_reinitialisation(
     request: Request,
@@ -417,23 +438,7 @@ def demander_reinitialisation(
         adresse = email.strip().lower()
         user = db.execute(parcours._avec_verrou(select(User).where(User.email == adresse), db)).scalar_one_or_none()
         if user is not None and user.is_active:
-            # Invalidation des jetons précédents, puis émission unique.
-            db.query(PasswordResetToken).filter(
-                PasswordResetToken.user_id == user.id,
-                PasswordResetToken.used_at.is_(None),
-            ).delete()
-            jeton = parcours.new_token()
-            db.add(PasswordResetToken(
-                user_id=user.id,
-                token_hash=parcours.token_hash(jeton),
-                expires_at=_utcnow() + timedelta(minutes=settings.password_reset_minutes),
-            ))
-            objet, texte, html = mail_content.reinitialisation(
-                user.full_name.split(" ")[0], jeton
-            )
-            queue_email(db, to_email=user.email, subject=objet, body_text=texte,
-                        body_html=html, kind="reset",
-                        dedupe_key=f"reset-{user.id}-{jeton[:12]}")
+            queue_password_reset(db, user)
             log_action(db, action="PASSWORD_RESET_REQUESTED", entity="User",
                        entity_id=user.id, user_id=user.id,
                        ip_address=get_client_ip(request))

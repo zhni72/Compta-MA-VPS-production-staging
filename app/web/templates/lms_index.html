@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head ws-hero"><div><h1>LACOMPTA Academy</h1><p>Programmes de formation et travaux pratiques comptables en environnement fictif.</p></div></div>
+<div class="grid cols-2">
+{% if platform or delegation %}<a class="card ws-action" href="/lms/catalogue"><strong>Catalogue pédagogique</strong><span>Programmes, versions et création de sessions</span></a>{% endif %}
+<a class="card ws-action" href="/formation"><strong>{{ 'Gestion des formations' if platform or delegation else 'Mes formations' }}</strong><span>Participants, exercices, devoirs et évaluations</span></a>
+</div>
+{% endblock %}

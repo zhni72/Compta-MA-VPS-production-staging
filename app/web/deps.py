@@ -534,6 +534,7 @@ def render(
     **context: Any,
 ) -> HTMLResponse:
     """Rend un gabarit avec le contexte commun (utilisateur, dossier, messages)."""
+    from app.core.password_policy import minimum_password_length
     from app.web.notifications import read_notice
     notice, notice_level = read_notice(request)
     message = context.pop("msg", None)
@@ -593,6 +594,7 @@ def render(
             "csrf_token": csrf_token_for_request(request),
             "live_signup_enabled": settings.live_signup_enabled,
             "mfa_required_all": settings.mfa_required_all,
+            "password_min_length": minimum_password_length(),
             "devise": settings.currency,
             "user": user,
             "workspace_admin": workspace_admin,

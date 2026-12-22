@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head ws-hero"><div><h1>{{ space.name }}</h1><p>Supports pédagogiques · version {{ version.version_number }}</p></div><a href="{{ '/formation' if manager else '/formation/' ~ space.id }}" class="btn">Retour à la formation</a></div>
+{% for m, resources in modules %}<section class="card"><h2>{{ m.title }}</h2>{% for r in resources %}<article><h3>{{ r.title }}</h3>{% if r.kind == 'link' %}<a href="{{ r.content }}" rel="noopener noreferrer">{{ r.content }}</a>{% else %}<p style="white-space:pre-wrap">{{ r.content or '' }}</p>{% endif %}</article>{% endfor %}</section>{% endfor %}
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head ws-hero"><div><h1>{{ programme.name }}</h1><p>{{ programme.description }}</p><p>{{ programme.objectives }}</p></div><a class="btn" href="/lms/catalogue">Catalogue</a></div>
+{% if current %}
+<section class="card"><h2>Créer une session · version {{ current.version_number }}</h2>
+<form method="post" action="/lms/sessions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="program_id" value="{{ programme.id }}"><label>Nom de la session <input name="name" maxlength="150" required></label><label>Début (UTC, facultatif) <input type="date" name="starts_on"></label><label>Fin incluse (UTC, facultatif) <input type="date" name="ends_on"></label><label>Capacité (défaut configuré) <input type="number" name="max_learners" min="1" max="500"></label><button class="btn">Créer en brouillon</button></form></section>
+{% endif %}
+<section class="card"><h2>Versions</h2>
+{% for v, modules in versions %}
+<details class="ws-fold" {% if v.is_current or not v.published_at %}open{% endif %}><summary>Version {{ v.version_number }} — {{ 'Publiée' if v.published_at else 'Brouillon' }}{{ ' · courante' if v.is_current else '' }}</summary>
+{% for m, resources in modules %}<article class="ws-member"><h3>{{ m.title }}</h3>
+{% for r in resources %}<p><strong>{{ r.title }}</strong> — {{ r.content or '' }}</p>{% endfor %}
+{% if platform and not v.published_at %}<details><summary>Ajouter une ressource</summary><form method="post" action="/lms/modules/{{ m.id }}/ressources"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Titre <input name="title" required maxlength="150"></label><label>Type <select name="kind"><option value="document">Texte pédagogique</option><option value="link">Lien HTTPS</option><option value="activity">Consigne d'activité</option></select></label><label>Contenu <textarea name="content" maxlength="16000"></textarea></label><button class="btn">Ajouter</button></form></details>{% endif %}</article>{% endfor %}
+{% if platform and not v.published_at %}<form method="post" action="/lms/versions/{{ v.id }}/modules"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Nom du module <input name="title" maxlength="150" required></label><button class="btn">Ajouter un module</button></form>
+<form method="post" action="/lms/versions/{{ v.id }}/publier"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>Une version publiée ne peut plus être modifiée.</p><button class="btn">Publier cette version</button></form>{% endif %}</details>
+{% else %}<p>Aucune version.</p>{% endfor %}
+{% if platform %}<form method="post" action="/lms/programmes/{{ programme.id }}/versions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Créer une nouvelle version</button></form>{% endif %}
+</section>
+{% endblock %}

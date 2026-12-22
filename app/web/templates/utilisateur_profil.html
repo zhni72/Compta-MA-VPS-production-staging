@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><h1>{{ cible.full_name }}</h1><p>{{ cible.email }} · {{ vue.state_label }}</p></div><a class="btn" href="/parametres/utilisateurs">Utilisateurs &amp; rôles</a></div>
+<section class="card"><h2>Profil</h2><p>{{ vue.functions|join(" · ") }} · {{ vue.roles|join(" · ") }}</p><p>MFA : {{ 'enrôlée' if mfa_active else 'non enrôlée' }} · E-mail : {{ 'vérifié' if cible.email_verified_at else 'non vérifié' }}</p>
+<form method="post" action="/parametres/utilisateurs/{{ cible.id }}/profil"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Nom complet <input name="full_name" value="{{ cible.full_name }}" required maxlength="150"></label><button class="btn">Enregistrer</button></form>
+<p>La modification de l'adresse e-mail nécessite une procédure de vérification ; elle n'est pas disponible ici.</p></section>
+<section class="card"><h2>Accès et sécurité</h2>
+{% if cible.email_verified_at and vue.state == 'actif' %}
+<form method="post" action="/parametres/utilisateurs/{{ cible.id }}/mot-de-passe"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{% if not confirmation_until %}<label>Votre mot de passe <input name="reauth_password" type="password" required autocomplete="current-password"></label><label>Code TOTP <input name="reauth_code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>{% endif %}
+<p>Le titulaire reçoit un lien à usage unique pour choisir son mot de passe. Les sessions sont fermées après la réinitialisation.</p><button class="btn">Envoyer le lien de récupération</button></form>
+{% else %}<p>Récupération administrative disponible uniquement pour un compte actif avec une adresse vérifiée.</p>{% endif %}
+<p><a href="/parametres/utilisateurs">Gérer la suspension, la réactivation et les échéances</a> (historique conservé).</p></section>
+{% endblock %}

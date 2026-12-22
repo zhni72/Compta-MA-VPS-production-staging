@@ -7,44 +7,114 @@
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/workspace04.css">
   <link rel="icon" href="/static/brand/symbole-lacompta.png">
+  <style>
+    .login-page { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; box-sizing: border-box; background: #f4f7fa; }
+    .login-card { width: 100%; max-width: 420px; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 32px 28px; box-sizing: border-box; box-shadow: 0 8px 24px rgba(15, 42, 61, .12); }
+    .login-card header { text-align: center; margin-bottom: 24px; }
+    .lac-brand { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: #142D4E; font-weight: 700; font-size: 1.25rem; margin-bottom: 8px; }
+    .lac-brand img { width: 40px; height: 34px; display: block; }
+    .lac-brand .brand-suffix { color: #087F78; }
+    .login-card header p { color: #475569; font-size: 0.875rem; margin: 4px 0 0; }
+    .demo-banner { margin-top: 10px; font-size: 0.75rem; color: #7c3a12; background: #fdf0e3; border: 1px solid #f2b285; border-radius: 6px; padding: 6px 10px; text-align: center; }
+    .login-card .body { display: flex; flex-direction: column; gap: 14px; }
+    .login-card .field { display: flex; flex-direction: column; gap: 6px; }
+    .login-card label { font-size: 0.875rem; font-weight: 600; color: #142D4E; }
+    .login-card label .required::after { content: " *"; color: #087F78; }
+    .password-input { position: relative; }
+    .password-input input { flex: 1; padding-right: 88px; }
+    .toggle-password { position: absolute; right: 8px; bottom: 4px; background: transparent; border: 1px solid #cbd5e1; border-radius: 4px; width: 72px; height: 36px; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 0.8rem; color: #64748b; line-height: 1; }
+    .toggle-password:hover, .toggle-password:focus { background: #f1f5f9; outline: 2px solid #087F78; outline-offset: 2px; }
+    .toggle-password[aria-pressed="true"] { color: #087F78; }
+    .login-card input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 1rem; font-family: inherit; }
+    .login-card input:focus { outline: 2px solid #087F78; border-color: #087F78; }
+    .login-card button[type="submit"] { width: 100%; padding: 10px 14px; border: 0; border-radius: 6px; background: #087F78; color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer; margin-top: 4px; }
+    .login-card button[type="submit"]:hover { background: #066a63; }
+    .login-card button[type="submit"]:focus-visible { outline: 2px solid #087F78; outline-offset: 2px; }
+    .login-card button[type="submit"][aria-busy="true"] { opacity: .75; cursor: not-allowed; pointer-events: none; }
+    .login-card .links { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 0.875rem; }
+    .login-card .links a { color: #087F78; text-decoration: none; }
+    .login-card .links a:hover { text-decoration: underline; }
+    .login-card .links a.btn { display: inline-block; border: 1px solid #087F78; color: #087F78; padding: 6px 12px; border-radius: 4px; text-align: center; width: auto; }
+    .login-card .links a.btn:hover { background: #edf8f7; }
+    .login-card footer { margin-top: 18px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 0.75rem; color: #64748b; text-align: center; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
+  </style>
 </head>
 <body>
-<div class="login-page">
-  <div class="login-card">
-    <header>
-      <h1 class="lac-brand"><img src="/static/brand/symbole-lacompta.png" alt="" width="48" height="41"><span>lacompta<span class="brand-suffix">.ma</span></span></h1>
-      <p>Comptabilité marocaine (CGNC) &middot; Facturation &middot; TVA &middot; Paie</p>
-      {% if is_demo %}
-      <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
-      {% endif %}
-    </header>
-    <div class="body">
-      {% if msg %}<div class="alert alert-{{ level }}">{{ msg }}</div>{% endif %}
-      <form method="post" action="/connexion">
-        <input type="hidden" name="next" value="{{ next_url or '/' }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <div class="field">
-          <label for="email" class="required">Adresse e-mail</label>
-          <input type="email" id="email" name="email" value="{{ email or '' }}"
-                 required autofocus autocomplete="username" placeholder="vous@exemple.ma">
+  <a class="skip-link" href="#main-content">Aller au contenu principal</a>
+  <div class="login-page" id="main-content">
+    <div class="login-card">
+      <header>
+        <a class="lac-brand" href="/" aria-label="LACOMPTA — accueil">
+          <img src="/static/brand/symbole-lacompta.png" alt="" width="40" height="34">
+          <span>lacompta<span class="brand-suffix">.ma</span></span>
+        </a>
+        <p>Comptabilité marocaine (CGNC) &middot; Facturation &middot; TVA &middot; Paie</p>
+        {% if is_demo %}
+        <p class="demo-banner" role="note">LACOMPTA.MA — DEMO · Environnement de formation : données fictives.</p>
+        {% endif %}
+      </header>
+      <div class="body">
+        {% if msg %}<div class="alert alert-{{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}">{{ msg }}</div>{% endif %}
+        <form method="post" action="/connexion" id="form-connexion">
+          <input type="hidden" name="next" value="{{ next_url or '/' }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="field">
+            <label for="email" class="required">Adresse e-mail</label>
+            <input type="email" id="email" name="email" value="{{ email or '' }}"
+                   required autofocus autocomplete="username" placeholder="vous@exemple.ma"
+                   spellcheck="false">
+          </div>
+          <div class="field password-input">
+            <label for="password" class="required">Mot de passe</label>
+            <input type="password" id="password" name="password" required
+                   autocomplete="current-password" placeholder="••••••••"
+                   spellcheck="false">
+            <button type="button" id="toggle-password" class="toggle-password"
+                    aria-label="Afficher ou masquer le mot de passe"
+                    aria-pressed="false"
+                    title="Afficher / masquer le mot de passe">Afficher</button>
+          </div>
+          <button type="submit" class="btn btn-primary" id="btn-connexion">Se connecter</button>
+        </form>
+        <div class="links">
+          <p><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a></p>
+          <p><a href="/assistance">Besoin d’aide ?</a></p>
+          {% if is_demo or live_signup_enabled %}
+          <p><a href="/demande-acces" class="btn">Demander un accès DEMO</a></p>
+          {% endif %}
         </div>
-        <div class="field">
-          <label for="password" class="required">Mot de passe</label>
-          <input type="password" id="password" name="password" required
-                 autocomplete="current-password" placeholder="••••••••">
-        </div>
-        <button type="submit" class="btn btn-primary">Se connecter</button>
-      </form>
-      <p style="margin-top:12px"><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a></p>
-      <p><a href="/assistance">Besoin d’aide ?</a></p>
-      {% if is_demo or live_signup_enabled %}
-      <p><a href="/demande-acces" class="btn">Demander un accès DEMO</a></p>
-      {% endif %}
+      </div>
+      <footer>
+        Comptabilité marocaine (CGNC) — contactez votre administrateur pour obtenir un accès.
+      </footer>
     </div>
-    <footer>
-      Comptabilité marocaine (CGNC) — contactez votre administrateur pour obtenir un accès.
-    </footer>
   </div>
-</div>
+  <script>
+    (function () {
+      var bouton = document.getElementById('toggle-password');
+      var champ = document.getElementById('password');
+      var form = document.getElementById('form-connexion');
+      var btn = document.getElementById('btn-connexion');
+      if (!bouton || !champ) { return; }
+      bouton.addEventListener('click', function () {
+        var visible = champ.type === 'text';
+        champ.type = visible ? 'password' : 'text';
+        bouton.setAttribute('aria-pressed', String(!visible));
+        bouton.textContent = visible ? 'Afficher' : 'Masquer';
+        bouton.setAttribute('title', visible ? 'Afficher le mot de passe' : 'Masquer le mot de passe');
+
+      });
+      // Prévention des doubles soumissions et état de chargement.
+      if (form && btn) {
+        form.addEventListener('submit', function () {
+          btn.setAttribute('aria-busy', 'true');
+          btn.textContent = 'Connexion en cours…';
+          btn.disabled = true;
+        });
+      }
+      window.addEventListener("pageshow", function () { if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = "Se connecter"; } });
+    })();
+  </script>
 </body>
 </html>

@@ -1791,6 +1791,9 @@ def creer_exercice(
 @router.get("/parametres/utilisateurs", response_class=HTMLResponse, dependencies=[Depends(exiger_action("admin"))])
 def page_utilisateurs(
     request: Request,
+    page: int = Query(1, ge=1),
+    recherche: str = Query("", max_length=150),
+    etat: str = Query("", max_length=30),
     user: User = Depends(get_web_user),
     company: Company | None = Depends(get_personal_company),
     db: Session = Depends(get_db),
@@ -1799,18 +1802,33 @@ def page_utilisateurs(
     from app.services.identity_display import identity_display
     from app.models.workspace import PlatformAdminAssignment
 
-    utilisateurs = db.execute(select(User).order_by(User.id)).scalars().all()
+    from sqlalchemy import case
+    from datetime import datetime, timezone
+    moment = datetime.now(timezone.utc).replace(tzinfo=None)
+    # Même ordre de décision que identity_display.account_state.
+    state = case(
+        (User.status != "actif", User.status),
+        (User.is_active.is_(False), "inactif"),
+        (User.expires_at <= moment, "expire"),
+        ((User.created_via_request_id.is_not(None)) & User.email_verified_at.is_(None), "non_verifie"),
+        else_="actif")
+    compte_etats = dict(db.execute(select(state, func.count(User.id)).group_by(state)).all())
+    total_comptes = sum(compte_etats.values())
+    q = select(User)
+    if recherche:
+        q = q.where(User.full_name.icontains(recherche.strip(), autoescape=True) | User.email.icontains(recherche.strip(), autoescape=True))
+    if etat:
+        q = q.where(state == etat)
+    total_filtre = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    taille = 20
+    pages = max(1, (total_filtre + taille - 1) // taille)
+    page = min(page,pages)
+    utilisateurs = list(db.scalars(q.order_by(User.id).offset((page-1)*taille).limit(taille)))
     roles = db.execute(select(Role).order_by(Role.id)).scalars().all()
-    mfa_actifs = {
-        uid
-        for (uid,) in db.execute(
-            select(UserTotp.user_id).where(UserTotp.enabled.is_(True))
-        ).all()
-    }
+    mfa_total = db.scalar(select(func.count(UserTotp.user_id)).where(UserTotp.enabled.is_(True))) or 0
+    mfa_actifs = set(db.scalars(select(UserTotp.user_id).where(UserTotp.enabled.is_(True), UserTotp.user_id.in_([u.id for u in utilisateurs]))))
     from app.web import confirmation
 
-    etats = [identity_display(db, u)["state"] for u in utilisateurs]
-    compte_etats = {etat: etats.count(etat) for etat in set(etats)}
     acteur_totp = db.get(UserTotp, user.id, populate_existing=True)
     confirmation_possible = bool(acteur_totp is not None and acteur_totp.enabled)
     confirmation_until = confirmation.active_until(request, db, user, "comptes")
@@ -1833,7 +1851,8 @@ def page_utilisateurs(
         workspace_platform_users={u.id for u in utilisateurs if is_platform_admin(db, u.id)},
         mfa_actifs=mfa_actifs,
         statuts=COMPTE_STATUT_LABELS,
-        compte_etats=compte_etats,
+        compte_etats=compte_etats, total_comptes=total_comptes, mfa_total=mfa_total,
+        total_filtre=total_filtre, page=page, pages=pages, recherche=recherche, etat_filtre=etat,
         confirmation_until=confirmation_until,
         confirmation_possible=confirmation_possible,
         confirmation_ttl=confirmation_ttl,
@@ -2341,6 +2360,67 @@ def reinitialiser_mfa_compte(
     reponse.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     reponse.headers["Pragma"] = "no-cache"
     return reponse
+
+
+# Fiche DEMO : mêmes garde-fous et moteur de cycle de vie existants.
+@router.get('/parametres/utilisateurs/{user_id}/profil', response_class=HTMLResponse, dependencies=[Depends(exiger_action('admin'))])
+def consulter_profil_utilisateur(request: Request, user_id: int, user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    from app.models import UserTotp
+    from app.services.identity_display import identity_display
+    from app.web import confirmation
+    if not settings.is_demo or not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    cible = _cible_compte(db, user_id, user, lock=False)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    factor = db.get(UserTotp, cible.id)
+    return render(request, 'utilisateur_profil.html', user=user, title='Fiche utilisateur',
+        active='utilisateurs', cible=cible, vue=identity_display(db, cible),
+        mfa_active=bool(factor and factor.enabled),
+        confirmation_until=confirmation.active_until(request, db, user))
+
+
+@router.post('/parametres/utilisateurs/{user_id}/profil', dependencies=[Depends(exiger_action('admin'))])
+def modifier_profil_utilisateur(request: Request, user_id: int, full_name: str = Form(''),
+    user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    from app.core.audit import log_action
+    if not settings.is_demo or not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    _confirmer_cycle_compte(db, request, user, "", "", "compte.modifier_profil")
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    nom = full_name.strip()
+    if not nom or len(nom) > 150:
+        return _refus_cycle(db, "Nom invalide.")
+    cible.full_name = nom
+    log_action(db, action='USER_PROFILE_MODIFIED', entity='User', entity_id=cible.id,
+               user_id=user.id, ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to(f'/parametres/utilisateurs/{user_id}/profil', "Profil modifié.")
+
+
+@router.post('/parametres/utilisateurs/{user_id}/mot-de-passe', dependencies=[Depends(exiger_action('admin'))])
+def reinitialiser_mot_de_passe_utilisateur(request: Request, user_id: int,
+    reauth_password: str = Form(''), reauth_code: str = Form(''),
+    user: User = Depends(get_web_user), db: Session = Depends(get_db)):
+    from app.core.audit import log_action
+    from app.web.demandes import queue_password_reset
+    from app.services.identity_display import account_state
+    if not settings.is_demo or not is_platform_admin(db, user.id):
+        raise NotAuthorized()
+    _confirmer_cycle_compte(db, request, user, reauth_password, reauth_code, "compte.reinitialiser_mot_de_passe")
+    cible = _cible_compte(db, user_id, user)
+    if isinstance(cible, RedirectResponse):
+        return cible
+    # Ne jamais envoyer un secret vers une adresse non vérifiée.
+    if account_state(cible) != "actif" or cible.email_verified_at is None:
+        return _refus_cycle(db, "Compte actif avec adresse vérifiée requis. Contactez l'assistance.")
+    queue_password_reset(db, cible)
+    log_action(db, action='PASSWORD_RESET_REQUESTED_BY_ADMIN', entity='User', entity_id=cible.id,
+               user_id=user.id, ip_address=get_client_ip(request))
+    db.commit()
+    return redirect_to(f'/parametres/utilisateurs/{user_id}/profil', "Lien de réinitialisation placé en file d'envoi.")
 
 
 # ---------------------------------------------------------------------------

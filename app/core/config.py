@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     # environnement. Ce ne sont pas des durées imposées par OWASP ou NIST.
     demo_prospect_days: int = 7  # compte prospect DEMO (lecture seule partagée)
     formation_days: int = 30  # compte formation DEMO (dossiers fictifs)
+    default_formation_capacity: int = Field(default=6, ge=1, le=500)  # capacité par défaut d'un espace de formation (configurable, pas de limite globale)
     invitation_hours: int = 24  # validité d'une invitation / vérification e-mail
     password_reset_minutes: int = 30  # validité d'un lien de récupération
     demo_session_minutes: int = 120  # expiration ABSOLUE des sessions DEMO

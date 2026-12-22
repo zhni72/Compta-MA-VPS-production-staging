@@ -102,6 +102,10 @@ POLICY: dict[str, Action] = {
         "Confirmation de session administrateur",
         "Ouvre une fenêtre de 5 minutes pour les opérations de niveau confirmation.",
     ),
+    "compte.modifier_profil": _a(ORDINARY, PROOF_PASSWORD_TOTP, SCOPE_COMPTES,
+        "Modifier le nom affiché", "Session MFA active requise."),
+    "compte.reinitialiser_mot_de_passe": _a(CONFIRM, PROOF_PASSWORD_TOTP, SCOPE_COMPTES,
+        "Envoyer un lien de récupération", "Mot de passe choisi par le titulaire."),
     "compte.suspendre": _a(
         CONFIRM, PROOF_PASSWORD_TOTP, SCOPE_COMPTES, "Suspendre le compte",
         "La suspension ferme toutes les sessions du compte.",

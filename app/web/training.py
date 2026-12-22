@@ -374,7 +374,9 @@ def detail(space_id:int,request:Request,user:User=Depends(get_web_user),db:Sessi
     learner_cases = {}
     if m.kind == 'trainer' and s.kind == 'group':
         learner_cases = {owner: cid for owner, cid in db.execute(select(TrainingSpace.owner_id, TrainingSpace.id).where(TrainingSpace.parent_group_id == s.id))}
-    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions),peut_gerer=tr.can_manage(db,user.id,s),pending_reviews=tr.pending_reviews(db,s.id) if m.kind=='trainer' and not s.draft else 0,cloturee=s.closed_at is not None,now=tr.now())
+    from app.services.lms import session_version
+    programme_version = session_version(db, s)
+    return render(request,'training_detail.html',user=user,title=s.name,active='formation',space=s,member=m,programme_version=programme_version,etats=lambda s,m: tr.etats(db,s,m),tasks=tasks,submissions=by_task,names=names,learners=learners,participants=participants,years=years,evidence=evidence,available=available,learner_cases=learner_cases,submitted=len({x.task_id for x in submissions}),reviewed=sum(x.reviewed_at is not None for x in submissions),peut_gerer=tr.can_manage(db,user.id,s),pending_reviews=tr.pending_reviews(db,s.id) if m.kind=='trainer' and not s.draft else 0,cloturee=s.closed_at is not None,now=tr.now())
 
 
 @router.post('/formation/{space_id}/devoirs')

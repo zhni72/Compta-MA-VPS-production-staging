@@ -52,6 +52,7 @@ from app.web import demandes as web_demandes
 from app.web import workspaces as web_workspaces
 from app.web import training as web_training
 from app.web import branding as web_branding
+from app.web import lms as web_lms
 from app.web.deps import (
     MFA_PENDING_COOKIE,
     SESSION_COOKIE,
@@ -292,3 +293,4 @@ app.include_router(web_demandes.router, include_in_schema=False)
 app.include_router(web_workspaces.router, include_in_schema=False)
 app.include_router(web_training.router, include_in_schema=False)
 app.include_router(web_branding.router, include_in_schema=False)
+app.include_router(web_lms.router, include_in_schema=False)

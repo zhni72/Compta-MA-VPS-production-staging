@@ -18,7 +18,7 @@ class Token(BaseModel):
 
 class UserCreate(BaseModel):
     email: str = Field(..., max_length=150)
-    password: str = Field(..., min_length=15, description="15 caracteres minimum (NIST, LAC-IAM-01)")
+    password: str = Field(..., min_length=8, max_length=256, description="Minimum effectif contrôlé par la politique IAM au serveur (8/15).")
     full_name: str | None = None
     roles: list[str] = Field(default_factory=lambda: ["COMPTABLE"])
     is_superadmin: bool = False

@@ -1,9 +1,11 @@
-"""Politique des mots de passe (LAC-IAM-01, NIST SP 800-63B-4 §5.1.1).
+"""Politique des mots de passe (LAC-IAM-01, NIST SP 800-63B-4 §3.1.1.2).
 
 Règles appliquées aux mots de passe NOUVEAUX ou MODIFIÉS (création de compte,
 invitation, réinitialisation, amorçage administratif) :
-  - longueur minimale 15 caractères (facteur unique) — choix opérationnel du
-    lot, au-delà du minimum NIST de 8 ;
+  - longueur minimale 15 caractères (facteur unique) — minimum NIST pour le facteur unique ;
+  - longueur minimale 8 caractères UNIQUEMENT en DEMO lorsque la MFA est
+    effectivement obligatoire sur tous les parcours d'accès authentifié
+    (`is_demo` et `mfa_required_all`) ;
   - longueur maximale 256 (garde-fou : hachage Argon2 borné) ;
   - aucune règle de composition imposée (compatible gestionnaires et phrases
     de passe, espaces et Unicode acceptés) ;
@@ -20,8 +22,16 @@ connexion (voir `needs_rehash` dans `app/core/security.py`).
 
 from __future__ import annotations
 
-MIN_PASSWORD_LENGTH = 15
+from app.core.config import settings
+
 MAX_PASSWORD_LENGTH = 256
+
+# Longueur minimale par défaut (LIVE) : 15 caractères.
+MIN_PASSWORD_LENGTH = 15
+
+# Longueur minimale réduite autorisée uniquement en DEMO avec MFA obligatoire
+# sur tous les parcours d'accès authentifié.
+MIN_PASSWORD_LENGTH_DEMO_MFA = 8
 
 # Mots de passe courants, contextuels ou historiquement utilisés — TOUS PUBLICS
 # (listes usuelles + contexte produit). Aucun secret : committable sans risque.
@@ -48,19 +58,33 @@ def _normalize(candidate: str) -> str:
     return (candidate or "").strip().lower()
 
 
+def minimum_password_length() -> int:
+    """Longueur minimale effective selon l'environnement.
+
+    8 caractères uniquement en DEMO lorsque la MFA est effectivement obligatoire
+    sur tous les parcours d'accès authentifié (`is_demo` et `mfa_required_all`).
+    Sinon 15 caractères (politique LIVE inchangée).
+    """
+    if settings.is_demo and settings.mfa_required_all:
+        return MIN_PASSWORD_LENGTH_DEMO_MFA
+    return MIN_PASSWORD_LENGTH
+
+
 def validate_new_password(
     password: str,
     *,
     email: str | None = None,
     full_name: str | None = None,
+    min_length: int | None = None,
 ) -> list[str]:
     """Valide un mot de passe candidat. Retourne la liste des rejets (vide = accepté)."""
     rejets: list[str] = []
     if not password or not password.strip():
         return ["Le mot de passe ne doit pas être vide."]
-    if len(password) < MIN_PASSWORD_LENGTH:
+    longueur_min = max(minimum_password_length(), min_length or 0)
+    if len(password) < longueur_min:
         rejets.append(
-            f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères "
+            f"Le mot de passe doit contenir au moins {longueur_min} caractères "
             "(les phrases de passe longues sont recommandées)."
         )
     if len(password) > MAX_PASSWORD_LENGTH:

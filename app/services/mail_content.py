@@ -8,6 +8,8 @@ Liens construits depuis `PUBLIC_BASE_URL` approuvée (`mailer.public_url`).
 
 from __future__ import annotations
 
+from app.core.password_policy import minimum_password_length
+
 from html import escape as _escape
 
 from app.services.mailer import public_url
@@ -86,12 +88,12 @@ def invitation(prenom: str, token: str, role_label: str) -> tuple[str, str, str]
     objet = "LACOMPTA — Votre invitation d'accès"
     texte = (
         f"Bonjour {prenom},\n\nVotre demande d'accès LACOMPTA est approuvée "
-        f"(profil : {role_label}). Définissez votre mot de passe (15 caractères "
+        f"(profil : {role_label}). Définissez votre mot de passe ({minimum_password_length()} caractères "
         f"minimum) via ce lien valable 24 heures :\n{lien}{_PIED_TEXTE}"
     )
     html = _html("Votre invitation d'accès",
                  f"<p>Bonjour {_e(prenom)},</p><p>Votre demande est approuvée "
-                 f"(profil : {_e(role_label)}). Définissez votre mot de passe (15 caractères "
+                 f"(profil : {_e(role_label)}). Définissez votre mot de passe ({minimum_password_length()} caractères "
                  f"minimum). Ce lien est valable 24 heures.&nbsp;</p><p><a style='{_BOUTON}' href='{_e(lien)}'>Activer mon compte</a></p>")
     return objet, texte, html
 
